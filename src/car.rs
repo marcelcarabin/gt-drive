@@ -17,6 +17,20 @@ const REVERSE: f32 = 3.0;
 const FINAL: f32 = 3.65;
 pub const IDLE: f32 = 850.0;
 pub const REDLINE: f32 = 6600.0;
+/// Air drag, N per (m/s)². With the gearing this tops out at about 238 km/h.
+const DRAG: f32 = 0.438;
+/// Longitudinal grip of the driven wheels over `mu`: sets the launch, so 0-100 km/h.
+const TRACTION: f32 = 0.96;
+/// Lateral grip over `mu`. The front has less than the rear: mild understeer at the limit.
+const GRIP_FRONT: f32 = 0.98;
+const GRIP_REAR: f32 = 1.10;
+/// Cornering stiffness per axle, N per radian.
+const STIFF_FRONT: f32 = 95_000.0;
+const STIFF_REAR: f32 = 115_000.0;
+/// Rear grip left while the handbrake locks the back wheels.
+const HANDBRAKE_GRIP: f32 = 0.45;
+/// Front wheel angle at parking speed, radians.
+const FULL_LOCK: f32 = 0.60;
 
 #[derive(Default, Clone, Copy)]
 pub struct Controls {
@@ -47,6 +61,13 @@ pub struct Car {
     pub impact: f32,
     pub on_road: bool,
     pub slip: f32,
+    /// The steering wheel, -1..1: eases towards the keys so a tap is a small correction.
+    pub wheel: f32,
+    /// Front and rear slip angles, radians.
+    pub slip_front: f32,
+    pub slip_rear: f32,
+    /// 1 is full rear grip; the handbrake takes it away and it comes back gradually.
+    rear_grip: f32,
     last_safe: Vec2,
 }
 
@@ -69,6 +90,10 @@ impl Car {
             impact: 0.0,
             on_road: true,
             slip: 0.0,
+            wheel: 0.0,
+            slip_front: 0.0,
+            slip_rear: 0.0,
+            rear_grip: 1.0,
             last_safe: pos,
         }
     }
@@ -90,14 +115,13 @@ impl Car {
         let right = fwd.perp();
         let mut vx = self.vel.dot(fwd);
         let mut vy = self.vel.dot(right);
-        let speed = self.vel.length();
 
         let road = map.road_at(self.pos);
         self.on_road = road.is_some();
         let (mu, rolling) = match road {
-            Some(r) if r.dirt => (0.75, 160.0),
-            Some(_) => (1.0, 90.0),
-            None => (0.68, 420.0),
+            Some(r) if r.dirt => (0.75, 230.0),
+            Some(_) => (1.0, 150.0),
+            None => (0.68, 480.0),
         };
 
         // Arcade reverse: holding brake at a standstill selects reverse, throttle selects first.
@@ -114,92 +138,90 @@ impl Car {
         } else {
             if c.shift_up && self.gear < 6 {
                 self.gear += 1;
-                self.shift_timer = 0.25;
+                self.shift_timer = 0.2;
             }
             if c.shift_down && self.gear > -1 {
                 self.gear -= 1;
-                self.shift_timer = 0.2;
+                self.shift_timer = 0.15;
             }
         }
         self.throttle = throttle;
 
-        // Steering: quick at parking speed, calmer on the boulevard.
-        let max_steer = 0.62 / (1.0 + speed / 18.0);
-        let target = c.steer * max_steer;
-        let rate = 2.6 * dt;
-        self.steer += (target - self.steer).clamp(-rate, rate);
+        self.steer_wheels(dt, c.steer, vx, vy, mu);
 
         // Engine and gearbox.
-        let ratio = match self.gear {
-            -1 => -REVERSE,
-            0 => 0.0,
-            g => RATIOS[(g - 1) as usize],
-        } * FINAL;
+        let ratio = gear_ratio(self.gear);
         let wheel_rpm = vx / WHEEL_R * 60.0 / std::f32::consts::TAU;
         self.shift_timer = (self.shift_timer - dt).max(0.0);
         let shifting = self.shift_timer > 0.0;
         let mut drive = 0.0;
-        if ratio != 0.0 && !shifting {
-            let coupled = wheel_rpm * ratio;
-            // Clutch slips below 1500 rpm so the car can pull away.
-            let launch = IDLE + throttle * 2600.0;
-            self.rpm = if coupled < 1500.0 { coupled.max(launch.min(2600.0)).max(IDLE) } else { coupled };
-            if self.rpm > REDLINE + 150.0 {
-                self.rpm = REDLINE + 150.0;
-            }
-            let limiter = if self.rpm >= REDLINE { 0.0 } else { 1.0 };
-            let torque = torque_at(self.rpm) * throttle * limiter;
-            drive = torque * ratio * 0.9 / WHEEL_R;
-            // Engine braking.
-            if throttle < 0.05 && vx.abs() > 1.0 {
-                drive -= (self.rpm / 1000.0) * 120.0 * ratio.signum() * vx.signum() * ratio.abs() / 10.0;
+        let coupled = wheel_rpm * ratio;
+        if ratio != 0.0 {
+            // In first and reverse the clutch slips so the car can pull away.
+            let floor = if self.gear.abs() == 1 { IDLE + throttle * 1900.0 } else { IDLE };
+            let target = coupled.clamp(floor, REDLINE + 150.0);
+            // The needle (and the engine note) sweeps to the new gear instead of jumping.
+            let rate = if shifting { 18.0 } else { 40.0 };
+            self.rpm += (target - self.rpm) * (dt * rate).min(1.0);
+            let limiter = if target >= REDLINE { 0.0 } else { 1.0 };
+            // A twin-clutch box: a short dip in pull during a shift, never a dead gap.
+            let dip = if shifting { 0.35 } else { 1.0 };
+            drive = torque_at(self.rpm) * throttle * limiter * dip * ratio * 0.9 / WHEEL_R;
+            // Engine braking off the throttle, stronger the higher the revs and the lower the gear.
+            let lift = (1.0 - throttle / 0.15).max(0.0);
+            if coupled > IDLE + 100.0 {
+                let torque = 16.0 + 11.0 * target / 1000.0;
+                drive -= torque * lift * ratio.abs() / WHEEL_R * vx.signum();
             }
         } else {
             let free = IDLE + throttle * (REDLINE - IDLE);
             self.rpm += (free - self.rpm) * (dt * 6.0).min(1.0);
         }
         if self.automatic && !shifting && self.gear >= 1 {
-            if self.rpm > 6300.0 && self.gear < 6 {
-                self.gear += 1;
-                self.shift_timer = 0.18;
-            } else if self.rpm < 2100.0 && self.gear > 1 && vx > 2.0 {
-                self.gear -= 1;
-                self.shift_timer = 0.15;
-            }
+            self.auto_shift(throttle, brake, wheel_rpm, vx);
         }
 
         // Loads on each axle, with weight moving under braking and acceleration.
         let wb = CG_FRONT + CG_REAR;
-        let ax_est = (drive - brake * 9000.0 * vx.signum()) / MASS;
-        let fz_f = (MASS * G * CG_REAR / wb - MASS * ax_est * 0.55 / wb).max(1500.0);
-        let fz_r = (MASS * G * CG_FRONT / wb + MASS * ax_est * 0.55 / wb).max(1500.0);
+        let brake_force = brake * 12_500.0 * mu + if c.handbrake { 3800.0 * mu } else { 0.0 };
+        let ax_est = ((drive - brake_force * vx.clamp(-1.0, 1.0)) / MASS).clamp(-mu * G, mu * G);
+        let fz_f = (MASS * G * CG_REAR / wb - MASS * ax_est * 0.5 / wb).max(1500.0);
+        let fz_r = (MASS * G * CG_FRONT / wb + MASS * ax_est * 0.5 / wb).max(1500.0);
 
         // Front tyres both drive and steer: drive force capped by their grip.
-        let drive = drive.clamp(-mu * fz_f, mu * fz_f);
-        let wheelspin = (drive.abs() >= mu * fz_f * 0.98 && throttle > 0.5 && vx.abs() < 15.0) as i32 as f32;
+        let traction = mu * TRACTION * fz_f;
+        let wheelspin = (drive.abs() > traction && throttle > 0.5 && vx.abs() < 15.0) as i32 as f32;
+        // A clutch dumped open by the handbrake: the engine can't fight the locked rears.
+        let drive = drive.clamp(-traction, traction) * if c.handbrake { 0.2 } else { 1.0 };
+
+        // The handbrake takes rear grip at once; it returns over a moment so the tail doesn't snap back.
+        if c.handbrake {
+            self.rear_grip += (HANDBRAKE_GRIP - self.rear_grip) * (dt * 15.0).min(1.0);
+        } else {
+            self.rear_grip = (self.rear_grip + dt * 1.6).min(1.0);
+        }
 
         // Slip angles and side forces.
         let vxa = vx.abs().max(2.0);
         let dir = if vx >= 0.0 { 1.0 } else { -1.0 };
         let af = ((vy + CG_FRONT * self.yaw_rate) / vxa).atan() - self.steer * dir;
         let ar = ((vy - CG_REAR * self.yaw_rate) / vxa).atan();
-        let c_alpha = 95_000.0;
-        let rear_mu = if c.handbrake { mu * 0.5 } else { mu };
+        self.slip_front = af;
+        self.slip_rear = ar;
         // The front's grip is shared between driving and turning.
-        let front_left = (1.0 - (drive / (mu * fz_f)).powi(2)).max(0.2).sqrt();
-        let fy_f = (-c_alpha * af).clamp(-mu * fz_f * front_left, mu * fz_f * front_left);
-        let fy_r = (-c_alpha * 1.1 * ar).clamp(-rear_mu * fz_r, rear_mu * fz_r);
-        self.slip = (af.abs().max(ar.abs()) - 0.08).max(0.0) * vx.abs().min(25.0) / 25.0 + wheelspin * 0.5;
+        let front_left = (1.0 - (drive / traction).powi(2)).max(0.0).sqrt().max(0.55);
+        let fy_f = tyre(af, STIFF_FRONT, mu * GRIP_FRONT * fz_f * front_left);
+        let fy_r = tyre(ar, STIFF_REAR, mu * GRIP_REAR * fz_r * self.rear_grip);
+        self.slip = (af.abs().max(ar.abs()) - 0.11).max(0.0) * vx.abs().min(25.0) / 25.0 + wheelspin * 0.5;
 
-        let brake_force = brake * 10_500.0 + if c.handbrake { 3500.0 } else { 0.0 };
-        let drag = 0.43 * vx * vx.abs() + rolling * vx.clamp(-1.0, 1.0) + 4.0 * vx;
-        let mut fx = drive - drag - fy_f * self.steer.sin();
-        // Brakes stop the car; they never push it backwards.
-        let stop = brake_force * vx.signum();
-        if vx.abs() < 0.4 && brake_force > 0.0 && drive.abs() < 1.0 {
+        let drag = DRAG * vx * vx.abs() + rolling * vx.clamp(-1.0, 1.0);
+        let mut fx = drive - drag - fy_f * self.steer.sin() * dir;
+        // Brakes stop the car and hold it; they never push it backwards.
+        if vx.abs() < 0.4 && brake_force > drive.abs() {
             vx = 0.0;
+            fx = 0.0;
         } else {
-            fx -= stop;
+            fx -= brake_force * vx.signum();
         }
         let fy = fy_f * self.steer.cos() + fy_r;
         let ax = fx / MASS + vy * self.yaw_rate;
@@ -208,6 +230,17 @@ impl Car {
         vx += ax * dt;
         vy += ay * dt;
         self.yaw_rate += yaw_acc * dt;
+
+        // Stability control: catch the tail when it turns faster than the steering asks for.
+        // The handbrake switches it off, and it fades back in with the rear grip.
+        let esp = ((self.rear_grip - 0.7) / 0.3).clamp(0.0, 1.0);
+        if vx > 4.0 && esp > 0.0 {
+            let asked = (vx * self.steer.tan() / wb).abs().min(mu * G / vx);
+            let limit = asked * 1.1 + 0.08;
+            if self.yaw_rate.abs() > limit {
+                self.yaw_rate += (limit.copysign(self.yaw_rate) - self.yaw_rate) * (dt * 8.0 * esp).min(1.0);
+            }
+        }
         // At walking pace the tyre model gets jumpy: settle the sideways motion instead.
         if vx.abs() < 2.0 {
             let k = (1.0 - vx.abs() / 2.0) * (dt * 8.0).min(1.0);
@@ -224,14 +257,52 @@ impl Car {
 
         self.wheel_spin += (vx / WHEEL_R + wheelspin * 15.0) * dt;
         // Body motion for the eye: dive and squat, lean in corners.
-        let pitch_t = (-ax * 0.012).clamp(-0.05, 0.05);
-        let roll_t = (ay * 0.008).clamp(-0.05, 0.05);
+        let pitch_t = (-fx / MASS * 0.0045).clamp(-0.04, 0.04);
+        let roll_t = (fy / MASS * 0.0050).clamp(-0.05, 0.05);
         self.pitch += (pitch_t - self.pitch) * (dt * 6.0).min(1.0);
         self.roll += (roll_t - self.roll) * (dt * 6.0).min(1.0);
     }
 
+    /// Eases the steering wheel towards the keys and sets the front wheel angle.
+    /// The faster the car, the slower the wheel turns and the less lock it has.
+    fn steer_wheels(&mut self, dt: f32, input: f32, vx: f32, vy: f32, mu: f32) {
+        let speed = vx.hypot(vy);
+        // Letting go (or reversing the wheel) centres quickly; winding on lock is gentler.
+        let returning = input == 0.0 || input * self.wheel < 0.0;
+        let rate = if returning { 5.0 } else { 3.0 / (1.0 + speed / 40.0) };
+        self.wheel += (input - self.wheel).clamp(-rate * dt, rate * dt);
+        // Full lock asks for about what the tyres can give at this speed, plus a little slip.
+        let wb = CG_FRONT + CG_REAR;
+        let mut lock = (wb * mu * G / speed.max(1.0).powi(2) + 0.085 / (1.0 + speed / 55.0)).min(FULL_LOCK);
+        // In a slide, allow enough opposite lock to catch it.
+        if vx > 3.0 && vy * self.wheel > 0.0 {
+            lock = (lock + (vy / vx).atan().abs()).min(FULL_LOCK);
+        }
+        // A soft centre: small movements of the wheel do less.
+        let shaped = self.wheel * (0.6 + 0.4 * self.wheel.abs());
+        self.steer += (shaped * lock - self.steer).clamp(-3.0 * dt, 3.0 * dt);
+    }
+
+    /// The automatic: revs to the limit at full throttle, short-shifts when cruising,
+    /// kicks down when you floor it and steps down under braking.
+    fn auto_shift(&mut self, throttle: f32, brake: f32, wheel_rpm: f32, vx: f32) {
+        let rpm = |g: i32| wheel_rpm * gear_ratio(g);
+        let mut up = 2300.0 + 4150.0 * throttle.powf(1.5);
+        if self.gear == 5 {
+            // Change into sixth early enough to reach top speed in it.
+            up = up.min(6100.0);
+        }
+        let down = 1250.0 + 2200.0 * throttle.powi(3) + 1100.0 * brake;
+        if self.gear < 6 && rpm(self.gear) > up && throttle > brake {
+            self.gear += 1;
+            self.shift_timer = 0.16;
+        } else if self.gear > 1 && vx > 2.0 && rpm(self.gear) < down && rpm(self.gear - 1) < (2300.0 + 4150.0 * throttle.powf(1.5)).max(3600.0) - 500.0 {
+            self.gear -= 1;
+            self.shift_timer = 0.14;
+        }
+    }
+
     fn collide(&mut self, map: &Map, prev: Vec2) {
-        self.impact = 0.0;
         let fwd = self.forward();
         for _ in 0..2 {
             for off in [1.35, 0.0, -1.35] {
@@ -246,8 +317,12 @@ impl Car {
                         if vn < 0.0 {
                             self.impact = self.impact.max(-vn);
                             self.vel -= n * vn * 1.25;
-                            self.vel *= 0.85;
-                            self.yaw_rate *= 0.5;
+                            // Friction along the wall grows with how hard we hit it, so a
+                            // scrape slows the car a little and a square hit stops it.
+                            let along = n.perp();
+                            let vt = self.vel.dot(along);
+                            self.vel -= along * vt.signum() * (-vn * 0.35).min(vt.abs());
+                            self.yaw_rate *= 1.0 - (-vn * 0.12).min(0.5);
                         }
                     }
                 }
@@ -262,6 +337,200 @@ impl Car {
             self.last_safe = self.pos;
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT: f32 = 0.004;
+
+    /// One straight, very wide asphalt road running east from the origin, nothing else.
+    fn test_track() -> Map {
+        let mut b = b"GTIMAP1\0".to_vec();
+        b.extend(1u32.to_le_bytes());
+        b.push(1); // primary
+        b.extend(600f32.to_le_bytes());
+        b.extend([0, 0, 0, 0]); // dirt, bridge, oneway, empty name
+        b.extend(2u32.to_le_bytes());
+        for v in [-500f32, 0.0, 9000.0, 0.0] {
+            b.extend(v.to_le_bytes());
+        }
+        for _ in 0..7 {
+            b.extend(0u32.to_le_bytes());
+        }
+        Map::load(&b)
+    }
+
+    fn run(car: &mut Car, map: &Map, seconds: f32, c: Controls) {
+        for _ in 0..(seconds / DT).round() as usize {
+            car.step(DT, c, map);
+        }
+    }
+
+    /// A car already rolling at `kmh`, settled in the right gear.
+    fn rolling(map: &Map, kmh: f32) -> Car {
+        let mut car = Car::new(Vec2::ZERO, 0.0);
+        while car.speed() * 3.6 < kmh {
+            car.step(DT, gas(1.0), map);
+        }
+        car.pos = Vec2::ZERO;
+        car
+    }
+
+    fn gas(throttle: f32) -> Controls {
+        Controls { throttle, ..default() }
+    }
+
+    /// The angle between where the car points and where it goes, radians.
+    fn drift(car: &Car) -> f32 {
+        if car.vel.length() < 0.5 {
+            return 0.0;
+        }
+        car.vel.dot(car.forward().perp()).atan2(car.speed()).abs()
+    }
+
+    #[test]
+    fn zero_to_hundred_like_a_gti() {
+        let map = test_track();
+        let mut car = Car::new(Vec2::ZERO, 0.0);
+        let mut t = 0.0;
+        while car.speed() * 3.6 < 100.0 && t < 20.0 {
+            car.step(DT, gas(1.0), &map);
+            t += DT;
+        }
+        println!("0-100 km/h: {t:.2} s in gear {}", car.gear);
+        assert!((6.6..=7.2).contains(&t), "0-100 took {t:.2} s");
+    }
+
+    #[test]
+    fn top_speed_in_sixth_without_gear_hunting() {
+        let map = test_track();
+        let mut car = Car::new(Vec2::ZERO, 0.0);
+        let (mut t, mut gear, mut changes) = (0.0, 1, 0);
+        while t < 90.0 {
+            car.step(DT, gas(1.0), &map);
+            // Stay on the track however long the run.
+            car.pos.x = car.pos.x.rem_euclid(8000.0);
+            if car.gear != gear {
+                assert!(car.gear > gear, "downshift at full throttle: {gear} -> {} at {:.0} km/h", car.gear, car.speed() * 3.6);
+                gear = car.gear;
+                changes += 1;
+            }
+            t += DT;
+        }
+        let top = car.speed() * 3.6;
+        println!("top speed: {top:.1} km/h in gear {gear}");
+        assert!((233.0..=242.0).contains(&top), "top speed {top:.1}");
+        assert_eq!((gear, changes), (6, 5));
+        assert!(car.yaw_rate.abs() < 1e-3);
+    }
+
+    #[test]
+    fn full_lock_at_fifty_understeers_without_spinning() {
+        let map = test_track();
+        for steer in [-1.0, 1.0] {
+            let mut car = rolling(&map, 50.0);
+            let (mut worst_drift, mut turned) = (0.0f32, 0.0);
+            for i in 0..(4.0 / DT) as usize {
+                // Hold the speed roughly while turning.
+                let c = Controls { steer, ..gas(if car.speed() * 3.6 < 50.0 { 0.5 } else { 0.0 }) };
+                car.step(DT, c, &map);
+                worst_drift = worst_drift.max(drift(&car));
+                turned += car.yaw_rate * DT;
+                if i as f32 * DT > 1.0 {
+                    assert!(car.slip_front.abs() > car.slip_rear.abs(), "front must run wider than rear: {} vs {}", car.slip_front, car.slip_rear);
+                }
+            }
+            println!("full lock at 50: turned {:.0}°, drift up to {:.1}°, front/rear slip {:.1}°/{:.1}°", turned.to_degrees(), worst_drift.to_degrees(), car.slip_front.to_degrees(), car.slip_rear.to_degrees());
+            assert!(worst_drift < 10f32.to_radians(), "spun: {}°", worst_drift.to_degrees());
+            assert!(turned * steer > 1.2, "barely turned: {turned}");
+        }
+    }
+
+    #[test]
+    fn handbrake_swings_the_tail_and_recovers() {
+        let map = test_track();
+        let mut car = rolling(&map, 50.0);
+        run(&mut car, &map, 0.35, Controls { steer: 1.0, ..default() });
+        let (mut worst, mut turned) = (0.0f32, 0.0);
+        for _ in 0..(1.0 / DT) as usize {
+            car.step(DT, Controls { steer: 1.0, handbrake: true, ..default() }, &map);
+            worst = worst.max(drift(&car));
+            turned += car.yaw_rate * DT;
+        }
+        println!("handbrake: turned {:.0}°, drift up to {:.0}°", turned.to_degrees(), worst.to_degrees());
+        assert!(worst > 20f32.to_radians(), "tail never stepped out: {}°", worst.to_degrees());
+        assert!(turned > 70f32.to_radians());
+        // Let go and drive out of it.
+        run(&mut car, &map, 2.5, gas(0.4));
+        assert!(car.speed() > 4.0, "didn't drive out: {}", car.speed());
+        assert!(drift(&car) < 0.05 && car.yaw_rate.abs() < 0.05, "didn't settle: drift {} yaw {}", drift(&car), car.yaw_rate);
+    }
+
+    #[test]
+    fn a_flick_at_motorway_speed_settles() {
+        let map = test_track();
+        let mut car = rolling(&map, 180.0);
+        run(&mut car, &map, 0.5, Controls { steer: 1.0, ..gas(0.6) });
+        run(&mut car, &map, 0.5, Controls { steer: -1.0, ..gas(0.6) });
+        let mut worst = 0.0f32;
+        for _ in 0..(1.5 / DT) as usize {
+            car.step(DT, gas(0.6), &map);
+            worst = worst.max(drift(&car));
+        }
+        println!("180 km/h flick: drift {:.1}°, yaw rate left {:.3}", worst.to_degrees(), car.yaw_rate);
+        assert!(worst < 8f32.to_radians());
+        assert!(car.yaw_rate.abs() < 0.02, "still weaving: {}", car.yaw_rate);
+    }
+
+    #[test]
+    fn a_tap_is_a_small_correction() {
+        let map = test_track();
+        let mut car = rolling(&map, 90.0);
+        let start = car.heading;
+        run(&mut car, &map, 0.12, Controls { steer: 1.0, ..gas(0.4) });
+        run(&mut car, &map, 1.5, gas(0.4));
+        let turned = (car.heading - start).to_degrees();
+        println!("tap at 90 km/h: {turned:.2}°");
+        assert!((0.15..=3.0).contains(&turned), "tap turned {turned}°");
+    }
+
+    #[test]
+    fn lifting_off_slows_gently_and_brakes_stop_without_reversing() {
+        let map = test_track();
+        let mut car = rolling(&map, 100.0);
+        let v = car.speed();
+        run(&mut car, &map, 3.0, Controls::default());
+        let lift = (v - car.speed()) / 3.0;
+        println!("lift-off at 100 km/h: {lift:.2} m/s²");
+        assert!((0.5..=2.0).contains(&lift));
+        let mut car = rolling(&map, 100.0);
+        car.automatic = false;
+        let mut dist = 0.0;
+        while car.speed() > 0.01 && dist < 100.0 {
+            car.step(DT, Controls { brake: 1.0, ..default() }, &map);
+            dist += car.speed() * DT;
+        }
+        println!("100-0 km/h: {dist:.1} m");
+        assert!((34.0..=48.0).contains(&dist));
+        run(&mut car, &map, 1.0, Controls { brake: 1.0, ..default() });
+        assert!(car.speed().abs() < 0.01);
+    }
+}
+
+/// Gear ratio times final drive; negative in reverse, 0 in neutral.
+fn gear_ratio(gear: i32) -> f32 {
+    match gear {
+        -1 => -REVERSE * FINAL,
+        0 => 0.0,
+        g => RATIOS[(g - 1) as usize] * FINAL,
+    }
+}
+
+/// Side force of one axle: linear for small slip angles, levelling off at `peak`.
+fn tyre(slip: f32, stiffness: f32, peak: f32) -> f32 {
+    -peak * (stiffness * slip / peak).tanh()
 }
 
 /// EA888 2.0 TSI: 280 Nm from 1700 to 5200 rpm, about 155 kW at the top.
