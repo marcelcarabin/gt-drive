@@ -246,14 +246,12 @@ impl Voice {
         let blow = self.hiss.run(white) * self.blow * 0.5;
         self.blow *= 1.0 - 4.5 / RATE as f32;
 
-        // ---- tyres, road and wind.
-        let squeal_amt = ((self.slip - 0.12) * 2.2).clamp(0.0, 1.0);
-        let squeal = self.squeal.run(white) * squeal_amt * 2.2;
+        // ---- road and wind.
         let v = self.speed.abs();
         let road = self.road2.run(self.road.run(white)) * (v / 30.0).min(1.5) * 0.9;
         let wind = self.wind.run(white) * (v / 45.0).powi(2).min(1.5) * 0.12;
 
-        let mix = engine + turbo + blow + squeal + road + wind;
+        let mix = engine + turbo + blow + road + wind;
         // Soft limit, so a crash of everything at once doesn't clip harshly.
         (mix * 2.2).tanh() * self.volume
     }
