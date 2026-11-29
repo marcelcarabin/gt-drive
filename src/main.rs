@@ -116,7 +116,7 @@ fn main() {
         }))
         .add_plugins((car::plugin, sound::plugin))
         .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup)).chain())
-        .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, sound::update, shots).chain())
+        .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, sound::update, shots, debug_car).chain())
         .run();
 }
 
@@ -1065,6 +1065,17 @@ fn keys(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, ma
 /// Self-check hooks: GTI_SHOT=/path.png saves a frame (GTI_SHOT_FRAME, default 240) and quits.
 /// GTI_AT=name starts at a landmark, GTI_CRUISE=1 holds the throttle, GTI_CAM=n picks the camera,
 /// GTI_MAP=1 opens the big map. GTI_STEER or GTI_TEST runs a scripted drive (see `Script`).
+fn debug_car(ui: Res<Ui>, cars: Query<&Car>) {
+    if std::env::var("GTI_DEBUG").is_err() {
+        return;
+    }
+    if ui.frame % 20 == 0 {
+        if let Ok(c) = cars.single() {
+            eprintln!("f{} pos=({:.1},{:.1}) vx={:.2} gear={} on_road={} eng={}", ui.frame, c.pos.x, c.pos.y, c.speed(), c.gear, c.on_road, c.engine_on);
+        }
+    }
+}
+
 fn shots(mut commands: Commands, mut ui: ResMut<Ui>, mut exit: MessageWriter<AppExit>) {
     let Ok(path) = std::env::var("GTI_SHOT") else { return };
     let frame: u32 = std::env::var("GTI_SHOT_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(240);
