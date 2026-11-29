@@ -209,6 +209,11 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     if std::env::var("GTI_MANUAL").is_ok() {
         c.automatic = false;
     }
+    // Automated modes (screenshots, cruise, scripted drives) have no one to turn the key.
+    if ["GTI_SHOT", "GTI_CRUISE", "GTI_STEER", "GTI_TEST"].iter().any(|k| std::env::var(k).is_ok()) {
+        c.engine_on = true;
+        c.rpm = car::IDLE;
+    }
     car::spawn(&mut commands, &mut meshes, &mut mats, c);
 
     commands.spawn((
@@ -331,7 +336,7 @@ const MINI: f32 = 260.0;
 const MINI_METRES_PER_PX: f32 = 2.2;
 /// Width kept clear on the left of the big map for the list of places.
 const BIG_SIDE: f32 = 360.0;
-const HELP: &str = "W/S gas, brake · A/D steer · Space handbrake · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · N mute · F full screen";
+const HELP: &str = "Enter start/stop engine · W/S gas, brake · A/D steer · Space handbrake · drag mouse to look · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · N mute · F full screen";
 /// How long the help stays up at the start, seconds.
 const HELP_SECONDS: f32 = 8.0;
 
@@ -565,6 +570,7 @@ fn controls(keys: &ButtonInput<KeyCode>) -> Controls {
         handbrake: down(&[KeyCode::Space]),
         shift_up: keys.just_pressed(KeyCode::KeyE),
         shift_down: keys.just_pressed(KeyCode::KeyQ),
+        ignition: keys.just_pressed(KeyCode::Enter),
     };
     if down(&[KeyCode::KeyA, KeyCode::ArrowLeft]) {
         c.steer -= 1.0;

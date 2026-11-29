@@ -40,6 +40,8 @@ pub struct Controls {
     pub handbrake: bool,
     pub shift_up: bool,
     pub shift_down: bool,
+    /// Pressed this frame: cranks a stopped engine, or shuts a running one off.
+    pub ignition: bool,
 }
 
 #[derive(Component)]
@@ -50,6 +52,10 @@ pub struct Car {
     pub yaw_rate: f32,
     pub steer: f32,
     pub rpm: f32,
+    /// False until the driver cranks it; off means no idle, no drive, no sound.
+    pub engine_on: bool,
+    /// Seconds of cranking left before the engine catches.
+    pub crank: f32,
     /// -1 reverse, 0 neutral, 1..6.
     pub gear: i32,
     pub automatic: bool,
@@ -79,7 +85,9 @@ impl Car {
             vel: Vec2::ZERO,
             yaw_rate: 0.0,
             steer: 0.0,
-            rpm: IDLE,
+            rpm: 0.0,
+            engine_on: false,
+            crank: 0.0,
             gear: 1,
             automatic: true,
             shift_timer: 0.0,
@@ -145,6 +153,25 @@ impl Car {
                 self.shift_timer = 0.15;
             }
         }
+        // Ignition: the engine starts off. A press cranks it; it catches after a moment
+        // and idles. A press while running shuts it off. Off, it makes no drive and no idle.
+        if c.ignition {
+            if self.engine_on {
+                self.engine_on = false;
+            } else if self.crank <= 0.0 {
+                self.crank = 0.9;
+            }
+        }
+        if self.crank > 0.0 {
+            self.crank -= dt;
+            if self.crank <= 0.0 {
+                self.engine_on = true;
+                self.rpm = IDLE;
+            }
+        }
+        if !self.engine_on {
+            throttle = 0.0;
+        }
         self.throttle = throttle;
 
         self.steer_wheels(dt, c.steer, vx, vy, mu);
@@ -176,6 +203,12 @@ impl Car {
         } else {
             let free = IDLE + throttle * (REDLINE - IDLE);
             self.rpm += (free - self.rpm) * (dt * 6.0).min(1.0);
+        }
+        // Engine off: no propulsion; the needle sits at zero, or spins while cranking.
+        if !self.engine_on {
+            drive = 0.0;
+            let target = if self.crank > 0.0 { 300.0 } else { 0.0 };
+            self.rpm += (target - self.rpm) * (dt * 5.0).min(1.0);
         }
         if self.automatic && !shifting && self.gear >= 1 {
             self.auto_shift(throttle, brake, wheel_rpm, vx);
@@ -372,12 +405,20 @@ mod tests {
 
     /// A car already rolling at `kmh`, settled in the right gear.
     fn rolling(map: &Map, kmh: f32) -> Car {
-        let mut car = Car::new(Vec2::ZERO, 0.0);
+        let mut car = new_on(Vec2::ZERO, 0.0);
         while car.speed() * 3.6 < kmh {
             car.step(DT, gas(1.0), map);
         }
         car.pos = Vec2::ZERO;
         car
+    }
+
+    /// A car with its engine already running, as the handling tests assume.
+    fn new_on(pos: Vec2, heading: f32) -> Car {
+        let mut c = Car::new(pos, heading);
+        c.engine_on = true;
+        c.rpm = IDLE;
+        c
     }
 
     fn gas(throttle: f32) -> Controls {
@@ -395,7 +436,7 @@ mod tests {
     #[test]
     fn zero_to_hundred_like_a_gti() {
         let map = test_track();
-        let mut car = Car::new(Vec2::ZERO, 0.0);
+        let mut car = new_on(Vec2::ZERO, 0.0);
         let mut t = 0.0;
         while car.speed() * 3.6 < 100.0 && t < 20.0 {
             car.step(DT, gas(1.0), &map);
@@ -408,7 +449,7 @@ mod tests {
     #[test]
     fn top_speed_in_sixth_without_gear_hunting() {
         let map = test_track();
-        let mut car = Car::new(Vec2::ZERO, 0.0);
+        let mut car = new_on(Vec2::ZERO, 0.0);
         let (mut t, mut gear, mut changes) = (0.0, 1, 0);
         while t < 90.0 {
             car.step(DT, gas(1.0), &map);

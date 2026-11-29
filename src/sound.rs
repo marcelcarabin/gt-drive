@@ -24,6 +24,8 @@ pub struct Params {
     speed: AtomicU32,
     slip: AtomicU32,
     volume: AtomicU32,
+    /// 1 while the starter cranks the engine, 0 otherwise.
+    crank: AtomicU32,
 }
 
 impl Params {
@@ -134,7 +136,9 @@ pub struct Voice {
     speed: f32,
     slip: f32,
     volume: f32,
+    crank: f32,
     // Engine.
+    starter: f32,
     cycle: f32,
     slot: usize,
     kick: f32,
@@ -170,6 +174,8 @@ impl Voice {
             speed: 0.0,
             slip: 0.0,
             volume: 0.0,
+            crank: 0.0,
+            starter: 0.0,
             cycle: 0.0,
             slot: 0,
             kick: 1.0,
@@ -196,7 +202,8 @@ impl Voice {
             let p = &self.params;
             let throttle = Params::get(&p.throttle);
             let k = 0.06;
-            self.rpm += (Params::get(&p.rpm).clamp(IDLE * 0.8, REDLINE + 200.0) - self.rpm) * 0.25;
+            self.rpm += (Params::get(&p.rpm).clamp(0.0, REDLINE + 200.0) - self.rpm) * 0.25;
+            self.crank += (Params::get(&p.crank) - self.crank) * 0.3;
             // A quick lift with boost up opens the blow-off valve.
             if self.throttle - throttle > 0.5 && self.boost > 0.45 && self.blow < 0.05 {
                 self.blow = self.boost;
@@ -251,7 +258,12 @@ impl Voice {
         let road = self.road2.run(self.road.run(white)) * (v / 30.0).min(1.5) * 0.9;
         let wind = self.wind.run(white) * (v / 45.0).powi(2).min(1.5) * 0.12;
 
-        let mix = engine + turbo + blow + road + wind;
+        // ---- starter motor: a dry electric whir while cranking.
+        self.starter = (self.starter + 58.0 / RATE as f32).fract();
+        let whir = ((self.starter * TAU).sin() + (self.starter * TAU * 2.0).sin() * 0.4) * 0.12;
+        let starter = (whir + white * 0.05) * self.crank;
+
+        let mix = engine + turbo + blow + road + wind + starter;
         // Soft limit, so a crash of everything at once doesn't clip harshly.
         (mix * 2.2).tanh() * self.volume
     }
@@ -338,6 +350,7 @@ pub fn update(mut commands: Commands, cars: Query<&Car>, link: Res<Link>, crash:
     Params::set(&p.speed, car.speed());
     Params::set(&p.slip, car.slip);
     Params::set(&p.volume, if muted.0 { 0.0 } else { 0.8 });
+    Params::set(&p.crank, if car.crank > 0.0 { 1.0 } else { 0.0 });
     let now = time.elapsed_secs();
     // Scraping along a wall reports an impact every frame; only ring out a fresh hit.
     if car.impact > 3.0 && !muted.0 && now - *last_crash > 0.35 {
