@@ -143,7 +143,9 @@ impl Car {
         if self.automatic {
             if self.gear >= 1 && vx.abs() < 0.6 && c.brake > 0.5 && c.throttle < 0.1 {
                 self.gear = -1;
-            } else if self.gear == -1 && vx.abs() < 0.6 && c.throttle > 0.1 {
+            } else if self.gear == -1 && c.throttle > 0.1 {
+                // Throttle leaves reverse at once: first gear then brakes and pulls forward,
+                // instead of W only braking the roll-back until the car nearly stops.
                 self.gear = 1;
             }
             if self.gear == -1 {
@@ -437,6 +439,29 @@ mod tests {
             return 0.0;
         }
         car.vel.dot(car.forward().perp()).atan2(car.speed()).abs()
+    }
+
+    #[test]
+    fn reverse_then_forward() {
+        let map = test_track();
+        let mut car = new_on(Vec2::ZERO, 0.0);
+        // Back up: hold the brake, which selects reverse and drives backward.
+        for _ in 0..(2.0 / DT) as i32 {
+            car.step(DT, Controls { brake: 1.0, ..default() }, &map);
+        }
+        println!("after reverse: vx={:.2} gear={}", car.speed(), car.gear);
+        assert!(car.speed() < -0.5, "should be reversing: {}", car.speed());
+        // Now hold the throttle: it should brake the reverse, flip to first, and go forward.
+        let mut fwd = false;
+        for _ in 0..(5.0 / DT) as i32 {
+            car.step(DT, gas(1.0), &map);
+            if car.speed() > 2.0 {
+                fwd = true;
+                break;
+            }
+        }
+        println!("after throttle: vx={:.2} gear={}", car.speed(), car.gear);
+        assert!(fwd, "throttle must drive forward after reversing: vx={} gear={}", car.speed(), car.gear);
     }
 
     #[test]
