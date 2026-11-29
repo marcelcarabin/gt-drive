@@ -3,3 +3,5 @@
 /data/*.geojsonseq
 /data/osm
 __pycache__/
+
+/dist
