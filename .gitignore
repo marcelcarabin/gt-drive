@@ -2,3 +2,4 @@
 /data/*.pbf
 /data/*.geojsonseq
 /data/osm
+__pycache__/
