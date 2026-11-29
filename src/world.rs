@@ -2,6 +2,7 @@
 //! streets with their shoulders, verges and ditches, houses in their yards, and trees.
 //! Built once at start-up.
 
+use crate::home::in_home_zone;
 use crate::map::*;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -12,8 +13,6 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::{HashMap, HashSet};
 
 const TILE: f32 = 400.0;
-/// The pin in map metres: the same pin as in main.rs.
-const HOME: Vec2 = Vec2::new(0.0, 0.0);
 
 /// Heights of the flat layers, bottom to top, so they never fight for the same pixels.
 pub mod layer {
@@ -703,7 +702,7 @@ fn roadside(tiles: &mut Tiles, map: &Map, r: &Road) {
                 continue;
             }
             let q = p + d.perp() * side * (inner + (outer - inner) * hf(s ^ 1)) + d * (hf(s ^ 2) - 0.5);
-            if map.road_at(q).is_some() || map.buildings_near(q).any(|b| point_in_polygon(q, &b.ring)) {
+            if in_home_zone(q) || map.road_at(q).is_some() || map.buildings_near(q).any(|b| point_in_polygon(q, &b.ring)) {
                 continue;
             }
             let b = tiles.at(q, Layer::Tuft);
@@ -727,7 +726,7 @@ fn roadside(tiles: &mut Tiles, map: &Map, r: &Road) {
         for side in [-1.0f32, 1.0] {
             let off = d.perp() * side * (half + 2.35);
             let m = p + off;
-            if crossed(map, r, m, 1.6) || map.buildings_near(m).any(|b| point_in_polygon(m, &b.ring)) {
+            if in_home_zone(m) || crossed(map, r, m, 1.6) || map.buildings_near(m).any(|b| point_in_polygon(m, &b.ring)) {
                 continue;
             }
             let quad = |a: f32, b: f32| {
@@ -774,7 +773,7 @@ fn driveway(tiles: &mut Tiles, map: &Map, d: &Doorway, seed: u64) {
     let ahead = to.dot(d.out);
     // Straight out of the door, then to the edge of the asphalt.
     let end = d.at + d.out * (ahead - road.width / 2.0 + 0.1).max(0.0) + (to - d.out * ahead) * (1.0 - road.width / 2.0 / ahead.max(0.1)).clamp(0.0, 1.0);
-    if end.distance(d.at) < 0.8 || !clear_way(map, d.at + d.out * 0.3, end) {
+    if end.distance(d.at) < 0.8 || !clear_way(map, d.at + d.out * 0.3, end) || (0..=8).any(|i| in_home_zone(d.at.lerp(end, i as f32 / 8.0))) {
         return;
     }
     let garage = d.width > 2.0;
@@ -786,21 +785,6 @@ fn driveway(tiles: &mut Tiles, map: &Map, d: &Doorway, seed: u64) {
     };
     // Above the shoulder and ditch (a culvert), below the asphalt.
     tiles.at(d.at, layer_to).strip(&[d.at, end], d.width, layer::ROAD - 0.019 + 0.002 * hf(seed ^ 3), col);
-}
-
-/// The point of the main street nearest the home pin.
-fn home_drive_end(map: &Map) -> Option<Vec2> {
-    let street = map.roads.iter().filter(|r| r.name == "Strada Mare" && r.kind.drivable()).flat_map(|r| r.pts.windows(2).map(|s| closest_on_segment(HOME, s[0], s[1])));
-    street.min_by(|a, b| a.distance(HOME).total_cmp(&b.distance(HOME)))
-}
-
-/// The gravel drive from the main street up to the home pin, where the car starts.
-fn home_drive(tiles: &mut Tiles, map: &Map) {
-    let pin = HOME;
-    let Some(end) = home_drive_end(map) else { return };
-    let back = (pin - end).normalize_or_zero();
-    // A little past the pin, so the whole car stands on gravel.
-    tiles.at(pin, Layer::Gravel).ragged(&[end, pin + back * 3.5], 3.4, 0.25, layer::ROAD - 0.018, srgb(178, 166, 142), 0.08);
 }
 
 /// A narrow apron of slabs or gravel round a house, and often a vegetable patch behind it.
@@ -822,7 +806,7 @@ fn yard(tiles: &mut Tiles, map: &Map, bl: &Building, seed: u64) {
     let mid = c + back * (f.half.y + size.y + 2.5 + 5.0 * hf(seed ^ 6));
     let (u, v) = (back.perp(), back);
     let q = [mid - u * size.x - v * size.y, mid + u * size.x - v * size.y, mid + u * size.x + v * size.y, mid - u * size.x + v * size.y];
-    if q.iter().chain([&mid]).any(|p| map.road_at(*p).is_some() || map.buildings_near(*p).any(|b| p.cmpge(b.min - 1.0).all() && p.cmple(b.max + 1.0).all())) {
+    if q.iter().chain([&mid]).any(|p| in_home_zone(*p) || map.road_at(*p).is_some() || map.buildings_near(*p).any(|b| p.cmpge(b.min - 1.0).all() && p.cmple(b.max + 1.0).all())) {
         return;
     }
     tiles.at(mid, Layer::Field).flat_uv(&q, 0.074, srgb(122, 94, 68), |p| [p.dot(u) / 6.0, p.dot(v) / 6.0]);
@@ -1068,8 +1052,6 @@ fn planted_trees(map: &Map) -> Vec<Planting> {
             || [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y].iter().any(|d| map.road_at(p + *d * margin).is_some())
             || map.buildings_near(p).any(|b| p.cmpge(b.min - margin).all() && p.cmple(b.max + margin).all())
     };
-    let drive = home_drive_end(map).map(|end| (end, HOME + (HOME - end).normalize_or_zero() * 3.5));
-    let on_drive = |p: Vec2| drive.is_some_and(|(a, b)| closest_on_segment(p, a, b).distance(p) < 4.0);
     let mut seed = 1u64;
     for l in &map.land {
         let (spacing, fill) = match l.kind {
@@ -1144,7 +1126,7 @@ fn planted_trees(map: &Map) -> Vec<Planting> {
             }
             let at = c + Vec2::from_angle(hf(s ^ 1) * std::f32::consts::TAU) * (reach + 2.2 + 8.0 * hf(s ^ 2));
             let street = map.nearest_road(at, 14.0).is_some_and(|r| r.0.distance(at) < r.2.width / 2.0 + 4.0);
-            if street || blocked(at, 1.4) || on_drive(at) {
+            if street || blocked(at, 1.4) {
                 continue;
             }
             let pick = hf(s ^ 3);
@@ -2331,6 +2313,10 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
 
     let mut doors = Vec::new();
     for (i, bl) in map.buildings.iter().enumerate() {
+        // The home plot's houses are built in home.rs.
+        if in_home_zone(centroid(&bl.ring)) {
+            continue;
+        }
         let seed = hash(i as u64 ^ 0xB1D);
         building(&mut tiles, map, bl, seed, &mut doors);
         if use_of(bl, footprint_of(bl)) == Use::House {
@@ -2340,12 +2326,14 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
     for (i, d) in doors.iter().enumerate() {
         driveway(&mut tiles, map, d, hash(i as u64 ^ 0xD81));
     }
-    home_drive(&mut tiles, map);
     graves(&mut tiles, map);
     let balls = Balls { coarse: ball(false), fine: ball(true) };
     let mut trees = planted_trees(map);
     trees.extend(hedges);
     for (i, t) in trees.iter().enumerate() {
+        if in_home_zone(t.at) {
+            continue;
+        }
         plant(&mut tiles, &balls, t, hash(i as u64 ^ 0x7EE));
     }
     for p in &map.signals {
