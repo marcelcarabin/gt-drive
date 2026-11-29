@@ -140,7 +140,9 @@ fn asset_path(name: &str) -> std::path::PathBuf {
 
 /// Places round Moșnița Veche for the number keys, after home: name, latitude, longitude,
 /// and the street to stand on if it matters.
-const LANDMARKS: [(&str, f64, f64, Option<&str>); 8] = [
+const LANDMARKS: [(&str, f64, f64, Option<&str>); 10] = [
+    ("Lidl, Drumul Boilor", 45.732853, 21.313679, None),
+    ("La Mădău, Strada Mare", 45.735419, 21.321340, Some("Strada Mare")),
     ("Biserica, centrul Moșniței Vechi", 45.73367, 21.33418, None),
     ("Playland, Strada Mare", 45.73680, 21.32330, Some("Strada Mare")),
     ("Școala Generală", 45.73307, 21.33427, None),
