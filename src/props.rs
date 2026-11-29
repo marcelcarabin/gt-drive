@@ -2362,6 +2362,12 @@ pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: Res
     let mut tiles = Tiles::default();
     let balls = Balls {
         coarse: ball(false),
+        // Browser: the subdivided (80-face) foliage ball is the biggest slice of scene
+        // geometry (leaves ~2.2M tris). Drop to the 20-face ball on wasm to fit WebGL2 VRAM;
+        // at driving speed the chunkier crowns read the same.
+        #[cfg(target_arch = "wasm32")]
+        fine: ball(false),
+        #[cfg(not(target_arch = "wasm32"))]
         fine: ball(true),
     };
     // Things with a fixed place go first; the rest fits round them.

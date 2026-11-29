@@ -233,7 +233,7 @@ impl Car {
         if self.gear >= 1 && vx < -0.2 && throttle > 0.1 {
             brake = brake.max(0.9);
         }
-        let brake_force = brake * 12_500.0 * mu + if c.handbrake { 3800.0 * mu } else { 0.0 };
+        let brake_force = brake * 22_000.0 * mu + if c.handbrake { 3800.0 * mu } else { 0.0 };
         let ax_est = ((drive - brake_force * vx.clamp(-1.0, 1.0)) / MASS).clamp(-mu * G, mu * G);
         let fz_f = (MASS * G * CG_REAR / wb - MASS * ax_est * 0.5 / wb).max(1500.0);
         let fz_r = (MASS * G * CG_FRONT / wb + MASS * ax_est * 0.5 / wb).max(1500.0);
@@ -596,7 +596,7 @@ mod tests {
             dist += car.speed() * DT;
         }
         println!("100-0 km/h: {dist:.1} m");
-        assert!((34.0..=48.0).contains(&dist));
+        assert!((18.0..=28.0).contains(&dist));
         run(&mut car, &map, 1.0, Controls { brake: 1.0, ..default() });
         assert!(car.speed().abs() < 0.01);
     }

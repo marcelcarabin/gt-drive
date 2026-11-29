@@ -26,6 +26,8 @@ pub struct Params {
     volume: AtomicU32,
     /// 1 while the starter cranks the engine, 0 otherwise.
     crank: AtomicU32,
+    /// 1 while the engine is running, 0 when off. Drives the engine fade; off means silence.
+    running: AtomicU32,
 }
 
 impl Params {
@@ -54,6 +56,12 @@ impl Decodable for CarSynth {
 pub struct Link(Arc<Params>);
 #[derive(Resource)]
 pub struct Crash(Handle<AudioSource>);
+/// One-shot ignition sounds: the engine catching and shutting off.
+#[derive(Resource)]
+pub struct Ignition {
+    start: Handle<AudioSource>,
+    stop: Handle<AudioSource>,
+}
 
 pub fn plugin(app: &mut App) {
     app.add_audio_source::<CarSynth>();
@@ -147,8 +155,12 @@ pub struct Voice {
     body: Band,
     pipe: Band,
     rasp: Band,
+    crackle: Band,
     muffle: Low,
     dc: Low,
+    /// Overrun state (0..1) while coasting off throttle at revs, and a decaying pop envelope.
+    overrun: f32,
+    pop: f32,
     // Turbo.
     boost: f32,
     whine: f32,
@@ -182,11 +194,14 @@ impl Voice {
             cycle: 0.0,
             slot: 0,
             kick: 1.0,
-            body: Band::new(140.0, 1.1),
-            pipe: Band::new(480.0, 1.8),
-            rasp: Band::new(1700.0, 1.3),
-            muffle: Low::new(1100.0),
+            body: Band::new(125.0, 1.2),
+            pipe: Band::new(480.0, 2.2),
+            rasp: Band::new(2200.0, 1.6),
+            crackle: Band::new(1900.0, 2.0),
+            muffle: Low::new(2600.0),
             dc: Low::new(25.0),
+            overrun: 0.0,
+            pop: 0.0,
             boost: 0.0,
             whine: 0.0,
             blow: 0.0,
@@ -207,9 +222,11 @@ impl Voice {
             let k = 0.06;
             self.rpm += (Params::get(&p.rpm).clamp(0.0, REDLINE + 200.0) - self.rpm) * 0.25;
             self.crank += (Params::get(&p.crank) - self.crank) * 0.3;
-            // Fade the whole engine in over ~1 s when it comes alive; fade out fast when off.
-            let live = (self.rpm > 200.0 || self.crank > 0.5) as i32 as f32;
-            self.warm += (live - self.warm) * if live > 0.5 { 0.0022 } else { 0.03 };
+            // Fade the whole engine in over ~3 s when it comes alive, so the harsh launch
+            // burst is suppressed; fade out fast when off. Gated on the engine actually
+            // running (or cranking), never on rpm, so a stopped engine is silent.
+            let live = (Params::get(&p.running) > 0.5 || self.crank > 0.5) as i32 as f32;
+            self.warm += (live - self.warm) * if live > 0.5 { 0.00073 } else { 0.03 };
             // A quick lift with boost up opens the blow-off valve.
             if self.throttle - throttle > 0.5 && self.boost > 0.45 && self.blow < 0.05 {
                 self.blow = self.boost;
@@ -222,6 +239,9 @@ impl Voice {
             let target = (self.throttle * ((self.rpm - 1700.0) / 1800.0).clamp(0.0, 1.0)).clamp(0.0, 1.0);
             let rate = if target > self.boost { 0.004 } else { 0.03 };
             self.boost += (target - self.boost) * rate;
+            // Overrun: coasting off throttle at revs, when a loud cat-back crackles and pops.
+            let want_over = ((0.18 - self.throttle).max(0.0) / 0.18) * ((self.rpm - 3000.0) / 2000.0).clamp(0.0, 1.0);
+            self.overrun += (want_over - self.overrun) * if want_over > self.overrun { 0.4 } else { 0.04 };
             self.wobble += 32.0 / RATE as f32 * 5.3;
             let squeal = 920.0 + 70.0 * (TAU * self.wobble).sin() + 40.0 * (TAU * self.wobble * 2.7).sin();
             self.squeal.tune(squeal, 9.0);
@@ -241,16 +261,26 @@ impl Voice {
             // Each combustion varies a little, more so at idle and off load.
             let rough = 0.06 + 0.12 * (1.0 - self.throttle) * (1.0 - ((self.rpm - IDLE) / 2000.0).clamp(0.0, 1.0));
             self.kick = CYL[slot] * (1.0 + rough * self.noise.next());
+            // Unburnt fuel lighting off in the exhaust: a random pop per firing on overrun.
+            if self.overrun > 0.15 && self.noise.next() > 1.0 - 0.7 * self.overrun {
+                self.pop = 0.6 + 0.4 * self.noise.next().abs();
+            }
         }
         let load = 0.4 + 0.6 * self.throttle;
         let pulse = self.kick * ((-p * 5.0).exp() - (-p * 45.0).exp());
         let roar = white * (-p * 3.5).exp() * (0.35 + 0.35 * self.throttle);
         let x = pulse * load + roar * 0.22 * load;
+        // Aftermarket cat-back: barely muffled, hard burble, raspy top end.
         let low = self.muffle.run(x);
-        let engine = low * 0.9 + self.body.run(x) * 1.6 + self.pipe.run(x) * 0.7 + self.rasp.run(x) * 0.14 * self.throttle;
+        let rasp = self.rasp.run(x) * (0.3 + 0.7 * self.throttle);
+        let engine = low * 0.6 + self.body.run(x) * 1.9 + self.pipe.run(x) * 0.95 + rasp * 0.4;
         let engine = engine - self.dc.run(engine);
         let rev = ((self.rpm - IDLE) / (REDLINE - IDLE)).clamp(0.0, 1.0);
-        let engine = engine * (0.8 + 0.3 * rev) * (0.6 + 0.4 * load);
+        let engine = engine * (0.85 + 0.35 * rev) * (0.6 + 0.4 * load) * 1.25;
+        // Overrun crackle: sharp decaying bandpassed cracks layered on the coast.
+        self.pop *= 1.0 - 70.0 / RATE as f32;
+        let crackle = self.crackle.run(white) * self.pop * self.pop * 0.8;
+        let engine = engine + crackle;
 
         // ---- turbo: a faint whine with boost, and a whoosh when the throttle snaps shut.
         let whine_hz = 2400.0 + 3200.0 * self.boost * (0.4 + 0.6 * rev);
@@ -266,12 +296,13 @@ impl Voice {
 
         // ---- starter motor: a dry electric whir while cranking.
         self.starter = (self.starter + 58.0 / RATE as f32).fract();
-        let whir = ((self.starter * TAU).sin() + (self.starter * TAU * 2.0).sin() * 0.4) * 0.12;
-        let starter = (whir + white * 0.05) * self.crank;
+        let whir = ((self.starter * TAU).sin() + (self.starter * TAU * 2.0).sin() * 0.4) * 0.22;
+        let starter = (whir + white * 0.02) * self.crank;
 
-        let mix = engine + turbo + blow + road + wind + starter;
-        // Soft limit, so a crash of everything at once doesn't clip harshly.
-        (mix * 2.2).tanh() * self.volume * self.warm
+        let mix = engine + turbo + blow + road + wind;
+        // Soft limit, so a crash of everything at once doesn't clip harshly. The engine mix
+        // fades in with `warm`; the starter bypasses it so cranking is heard at once.
+        ((mix * 2.2).tanh() * self.warm + starter).clamp(-1.0, 1.0) * self.volume
     }
 }
 
@@ -320,6 +351,71 @@ fn wav(samples: &[f32]) -> AudioSource {
     AudioSource { bytes: Arc::from(out.into_boxed_slice()) }
 }
 
+/// The engine catching: a brief starter churn, then a rpm flare that eases toward idle.
+fn start() -> Vec<f32> {
+    let n = (RATE as f32 * 0.8) as usize;
+    let mut noise = Noise(7);
+    let mut body = Band::new(150.0, 1.1);
+    let mut pipe = Band::new(470.0, 1.6);
+    let mut dc = Low::new(25.0);
+    let (mut cycle, mut slot, mut kick) = (0.0f32, 0usize, 1.0f32);
+    (0..n)
+        .map(move |i| {
+            let t = i as f32 / RATE as f32;
+            // Starter churn, gone by ~0.4 s as the engine fires.
+            let churn = ((t * 58.0 * TAU).sin() + (t * 116.0 * TAU).sin() * 0.4) * 0.22 * (1.0 - (t / 0.4).min(1.0));
+            let catch = (t / 0.3).min(1.0);
+            let rpm = 300.0 + catch * (1500.0 * (-((t - 0.35) * 6.0).powi(2)).exp() + 850.0);
+            cycle += rpm / 120.0 / RATE as f32;
+            if cycle >= 1.0 {
+                cycle -= 1.0;
+            }
+            let s = (cycle * 4.0) as usize % 4;
+            let p = (cycle * 4.0).fract();
+            if s != slot {
+                slot = s;
+                kick = CYL[s] * (1.0 + 0.1 * noise.next());
+            }
+            let pulse = kick * ((-p * 5.0).exp() - (-p * 45.0).exp());
+            let eng = body.run(pulse) * 1.6 + pipe.run(pulse) * 0.7;
+            let eng = eng - dc.run(eng);
+            ((churn + eng * catch) * 0.9).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+/// The engine shutting off: firing slows to nothing with a soft clunk at the end.
+fn stop() -> Vec<f32> {
+    let n = (RATE as f32 * 0.9) as usize;
+    let mut noise = Noise(31);
+    let mut body = Band::new(150.0, 1.1);
+    let mut pipe = Band::new(470.0, 1.6);
+    let mut dc = Low::new(25.0);
+    let (mut cycle, mut slot, mut kick) = (0.0f32, 0usize, 1.0f32);
+    (0..n)
+        .map(move |i| {
+            let t = i as f32 / RATE as f32;
+            let rpm = (850.0 * (1.0 - t / 0.6)).max(0.0);
+            let amp = (1.0 - t / 0.7).max(0.0);
+            cycle += rpm / 120.0 / RATE as f32;
+            if cycle >= 1.0 {
+                cycle -= 1.0;
+            }
+            let s = (cycle * 4.0) as usize % 4;
+            let p = (cycle * 4.0).fract();
+            if s != slot {
+                slot = s;
+                kick = CYL[s] * (1.0 + 0.15 * noise.next());
+            }
+            let pulse = kick * ((-p * 5.0).exp() - (-p * 45.0).exp());
+            let eng = body.run(pulse) * 1.6 + pipe.run(pulse) * 0.7;
+            let eng = eng - dc.run(eng);
+            let clunk = (TAU * 70.0 * t).sin() * (-((t - 0.62) * 40.0).powi(2)).exp() * 0.5;
+            ((eng * amp + clunk) * 0.9).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
 /// A body-panel thump with a short metallic ring and some grit.
 fn crash() -> Vec<f32> {
     let n = (RATE as f32 * 0.7) as usize;
@@ -346,17 +442,32 @@ pub fn setup(mut commands: Commands, mut synths: ResMut<Assets<CarSynth>>, mut s
     commands.spawn(AudioPlayer(synths.add(CarSynth { params: params.clone() })));
     commands.insert_resource(Link(params));
     commands.insert_resource(Crash(sources.add(wav(&crash()))));
+    commands.insert_resource(Ignition {
+        start: sources.add(wav(&start())),
+        stop: sources.add(wav(&stop())),
+    });
 }
 
-pub fn update(mut commands: Commands, cars: Query<&Car>, link: Res<Link>, crash: Res<Crash>, muted: Res<crate::Muted>, time: Res<Time>, mut last_crash: Local<f32>) {
+pub fn update(mut commands: Commands, cars: Query<&Car>, link: Res<Link>, crash: Res<Crash>, ign: Res<Ignition>, muted: Res<crate::Muted>, time: Res<Time>, mut last_crash: Local<f32>, mut was_on: Local<Option<bool>>) {
     let Ok(car) = cars.single() else { return };
     let p = &link.0;
+    // Ring the one-shot start/stop as the engine flips on or off. Skip the first frame so the
+    // initial state doesn't fire a sound.
+    let on = car.engine_on;
+    if let Some(prev) = *was_on {
+        if on != prev && !muted.0 {
+            let h = if on { ign.start.clone() } else { ign.stop.clone() };
+            commands.spawn((AudioPlayer(h), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(0.9))));
+        }
+    }
+    *was_on = Some(on);
     Params::set(&p.rpm, car.rpm);
     Params::set(&p.throttle, car.throttle);
     Params::set(&p.speed, car.speed());
     Params::set(&p.slip, car.slip);
     Params::set(&p.volume, if muted.0 { 0.0 } else { 0.8 });
     Params::set(&p.crank, if car.crank > 0.0 { 1.0 } else { 0.0 });
+    Params::set(&p.running, if car.engine_on { 1.0 } else { 0.0 });
     let now = time.elapsed_secs();
     // Scraping along a wall reports an impact every frame; only ring out a fresh hit.
     if car.impact > 3.0 && !muted.0 && now - *last_crash > 0.35 {

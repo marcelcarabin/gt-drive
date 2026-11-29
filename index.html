@@ -4,20 +4,56 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>GTI Drive — Moșnița Veche</title>
+    <script>
+      // Cap the render resolution at 1 device pixel per CSS pixel. On retina the browser
+      // reports devicePixelRatio 2–2.5; winit sizes the WebGL backing store by it, giving a
+      // ~3200x2000 framebuffer that, with the 9.6M-vertex scene, runs the GL backend out of
+      // memory. winit reads this getter once at startup, so override it before the wasm loads.
+      Object.defineProperty(window, 'devicePixelRatio', { get: () => 1, configurable: true });
+
+      // Stop the sound while the tab is hidden or the window is not focused: track every
+      // AudioContext the engine creates and suspend/resume it on visibility and focus changes.
+      const audioCtxs = [];
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        class TrackedAudioContext extends AC {
+          constructor(...args) { super(...args); audioCtxs.push(this); }
+        }
+        window.AudioContext = TrackedAudioContext;
+        window.webkitAudioContext = TrackedAudioContext;
+      }
+      const foreground = () => !document.hidden && document.hasFocus();
+      const syncAudio = () => { for (const c of audioCtxs) { foreground() ? c.resume() : c.suspend(); } };
+      document.addEventListener('visibilitychange', syncAudio);
+      window.addEventListener('blur', syncAudio);
+      window.addEventListener('focus', syncAudio);
+    </script>
     <link data-trunk rel="rust" data-wasm-opt="2" data-bin="gti-drive" />
     <style>
-      html, body { margin: 0; height: 100%; background: #cdd0d4; overflow: hidden; }
+      html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
       canvas { display: block; width: 100vw; height: 100vh; outline: none; }
       #loading {
         position: fixed; inset: 0; display: flex; flex-direction: column;
         align-items: center; justify-content: center; gap: 10px;
-        font: 500 20px system-ui, sans-serif; color: #1b1b1b;
+        font: 500 20px system-ui, sans-serif; color: #d0d0d0;
       }
-      #loading small { color: #555; font-size: 15px; }
+      #loading small { color: #999; font-size: 15px; }
+      #loading .bar {
+        width: 240px; height: 4px; margin-top: 6px; border-radius: 2px;
+        background: #222; overflow: hidden;
+      }
+      #loading .bar::before {
+        content: ''; display: block; width: 40%; height: 100%; border-radius: 2px;
+        background: #d0d0d0; animation: slide 1.1s ease-in-out infinite;
+      }
+      @keyframes slide {
+        0% { transform: translateX(-100%); }
+        100% { transform: translateX(350%); }
+      }
     </style>
   </head>
   <body>
-    <div id="loading">GTI Drive — loading…<small>Press ENTER to start the engine, W to drive</small></div>
+    <div id="loading">GTI Drive — loading…<div class="bar"></div><small>Press ENTER to start the engine, W to drive</small></div>
     <script type="module">
       // Hide the loading splash once the game canvas appears.
       const obs = new MutationObserver(() => {

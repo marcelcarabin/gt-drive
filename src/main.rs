@@ -105,19 +105,25 @@ fn main() {
         .insert_resource(ClearColor(HORIZON))
         .insert_resource(GlobalAmbientLight { color: Color::srgb(0.82, 0.88, 1.0), brightness: AMBIENT_BRIGHTNESS, affects_lightmapped_meshes: true })
         .insert_resource(DirectionalLightShadowMap { size: 4096 })
+        // Start unmuted; the browser still blocks audio until the first gesture, after which
+        // sound plays without pressing N. Muted only when taking a screenshot.
         .insert_resource(Muted(shot.is_some()))
         .init_resource::<Orbit>()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "GTI Drive — Moșnița Veche".into(),
                 resolution: WindowResolution::new(1600, 1000),
+                // Browser: let the canvas track the page (body is 100vw x 100vh) so the game
+                // fills the window instead of sitting at a fixed 1600x1000 box.
+                #[cfg(target_arch = "wasm32")]
+                fit_canvas_to_parent: true,
                 ..default()
             }),
             ..default()
         }))
         .add_plugins((car::plugin, sound::plugin))
         .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup)).chain())
-        .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, sound::update, shots, debug_car).chain())
+        .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain())
         .run();
 }
 
@@ -247,6 +253,11 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     car::spawn(&mut commands, &mut meshes, &mut mats, c);
 
     commands.spawn((
+        // Browser bisect (2026-11-29): shadows off on wasm to test whether the 4096x4-cascade
+        // shadow map is the WebGL "Out of Memory" cause rather than scene geometry.
+        #[cfg(target_arch = "wasm32")]
+        DirectionalLight { illuminance: SUN_LUX, shadow_maps_enabled: false, color: Color::srgb(1.0, 0.90, 0.74), ..default() },
+        #[cfg(not(target_arch = "wasm32"))]
         DirectionalLight { illuminance: SUN_LUX, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.90, 0.74), ..default() },
         Transform::from_translation(SUN_DIR).looking_at(Vec3::ZERO, Vec3::Y),
         // The first cascade just covers the car and the road round it, so its shadow is crisp.
@@ -285,6 +296,18 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
             p.spawn((Area, Text::new(""), tf(19.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.75)), shadow));
         });
     commands.spawn((Help, Text::new(HELP), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.92)), Node { position_type: PositionType::Absolute, bottom: Val::Px(24.0), left: Val::Px(24.0), padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)), border_radius: BorderRadius::all(Val::Px(8.0)), ..default() }, BackgroundColor(PANEL)));
+    // Clickable mute toggle, top right. Mirrors the N key.
+    commands
+        .spawn((
+            MuteButton,
+            Interaction::default(),
+            Node { position_type: PositionType::Absolute, top: Val::Px(18.0), right: Val::Px(24.0), padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::all(Val::Px(8.0)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+            BackgroundColor(PANEL),
+            BorderColor::all(GTI_RED),
+        ))
+        .with_children(|b| {
+            b.spawn((MuteGlyph, Text::new("SOUND"), tf(20.0), TextColor(Color::WHITE), shadow));
+        });
     // Centred "press Enter" banner, shown only while the engine is off.
     commands
         .spawn((StartPrompt, Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Percent(50.0), margin: UiRect::new(Val::Px(-200.0), default(), Val::Px(-44.0), default()), width: Val::Px(400.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), padding: UiRect::axes(Val::Px(22.0), Val::Px(16.0)), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::all(Val::Px(12.0)), ..default() }, BackgroundColor(PANEL), BorderColor::all(GTI_RED)))
@@ -426,6 +449,10 @@ fn dial(commands: &mut Commands, tf: &impl Fn(f32) -> TextFont, shadow: TextShad
 
 #[derive(Component)]
 struct StartPrompt;
+#[derive(Component)]
+struct MuteButton;
+#[derive(Component)]
+struct MuteGlyph;
 #[derive(Component)]
 struct Speed;
 #[derive(Component)]
@@ -607,6 +634,22 @@ fn grading() -> ColorGrading {
 fn sky_follow(cam: Query<&Transform, (With<Camera3d>, Without<Sky>)>, mut sky: Query<&mut Transform, With<Sky>>) {
     if let (Ok(c), Ok(mut s)) = (cam.single(), sky.single_mut()) {
         s.translation = Vec3::new(c.translation.x, 0.0, c.translation.z);
+    }
+}
+
+/// Click the top-right button to toggle mute, and keep its label in step with the state
+/// (which the N key can also change).
+fn mute_button(inter: Query<&Interaction, (Changed<Interaction>, With<MuteButton>)>, mut muted: ResMut<Muted>, mut glyph: Query<&mut Text, With<MuteGlyph>>) {
+    for i in &inter {
+        if *i == Interaction::Pressed {
+            muted.0 = !muted.0;
+        }
+    }
+    if let Ok(mut t) = glyph.single_mut() {
+        let want = if muted.0 { "MUTED" } else { "SOUND" };
+        if t.0 != want {
+            t.0 = want.into();
+        }
     }
 }
 
