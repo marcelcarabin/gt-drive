@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Draws the GTI Drive app icon and writes assets/icon.icns.
 
-A black Golf GTI head-on, red stripes across the grille, against a Timisoara dusk with the
-Orthodox Cathedral on the skyline. Plain Python (no Pillow); the macOS tools sips and
+A black Golf GTI head-on, red stripes across the grille, against dusk in Mosnita Veche:
+houses with tiled roofs, utility poles and the church spire. Plain Python (no Pillow); the macOS tools sips and
 iconutil make the .icns. Run from anywhere: python3 tools/make_icon.py [preview.png]
 """
 
@@ -108,6 +108,99 @@ def ellipse(cx, cy, rx, ry, n=96):
     return [(cx + rx * math.cos(i * math.tau / n), cy + ry * math.sin(i * math.tau / n)) for i in range(n)]
 
 
+def stroke(paint, points, width, colour):
+    """A thin line through `points`."""
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        length = math.hypot(x1 - x0, y1 - y0)
+        if length == 0:
+            continue  # a gable's two ridge points are one
+        nx, ny = -(y1 - y0) / length * width / 2, (x1 - x0) / length * width / 2
+        paint([(x0 + nx, y0 + ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny), (x0 - nx, y0 - ny)], colour)
+
+
+def house(paint, x0, x1, eaves, ridge, hip, tiles, windows=()):
+    """A village house: a plastered wall under a tiled roof. `hip` is how far the ridge
+    stops short of each end; 0 gives a gable end seen square on."""
+    paint(box(x0, eaves, x1, 645), vertical((eaves, rgb(66, 36, 66)), (645, rgb(40, 23, 45))))
+    mid = (x0 + x1) / 2
+    inset = min(hip, (x1 - x0) / 2) if hip else (x1 - x0) / 2
+    left, right = x0 + inset, x1 - inset
+    roof = [(x0 - 9, eaves + 3), (left if hip else mid, ridge), (right if hip else mid, ridge), (x1 + 9, eaves + 3)]
+    paint(roof, vertical((ridge, tiles), (eaves, tuple(v * 0.62 for v in tiles[:3]) + (1.0,))))
+    # Rows of tiles, narrowing with the roof.
+    y = ridge + 9
+    while y < eaves:
+        t = (y - ridge) / (eaves + 3 - ridge)
+        a = roof[1][0] + (roof[0][0] - roof[1][0]) * t
+        c = roof[2][0] + (roof[3][0] - roof[2][0]) * t
+        paint(box(a + 2, y, c - 2, y + 2), rgb(40, 14, 28, 0.4))
+        y += 9
+    stroke(paint, roof, 3, rgb(255, 158, 112, 0.75))
+    for wx, wy in windows:
+        paint(box(wx - 3, wy - 3, wx + 17, wy + 21), rgb(255, 170, 90, 0.22))
+        paint(box(wx, wy, wx + 14, wy + 18), rgb(255, 205, 118))
+        paint(box(wx + 6, wy, wx + 8, wy + 18), rgb(90, 46, 52))
+
+
+def village(paint):
+    """The skyline: the church spire in the middle, houses and trees round it, power lines."""
+    silhouette = rgb(48, 27, 62)
+    red, brick, brown = rgb(176, 72, 58), rgb(151, 60, 56), rgb(122, 58, 58)
+
+    # Far trees along the horizon.
+    for cx, cy, rx, ry in [(118, 604, 40, 46), (356, 590, 44, 52), (400, 610, 36, 36), (632, 600, 46, 48), (668, 584, 30, 54), (905, 598, 40, 50)]:
+        paint(ellipse(cx, cy, rx, ry), silhouette)
+    # Poplars.
+    for cx, top in [(212, 448), (792, 470)]:
+        paint(ellipse(cx, (top + 620) / 2, 17, (620 - top) / 2), silhouette)
+
+    # The church: a slender tower with a tin spire, the nave beside it.
+    house(paint, 548, 700, 452, 396, 0, brown)
+    plaster = vertical((290, rgb(104, 62, 92)), (645, rgb(48, 27, 55)))
+    paint(box(468, 330, 556, 645), plaster)
+    paint(box(460, 322, 564, 336), silhouette)
+    for ax in (488, 522):
+        paint(rounded(ax, 350, ax + 14, 390, 7), rgb(34, 18, 40))
+    paint(ellipse(512, 408, 11, 11), rgb(255, 210, 128))
+    spire = [(466, 323), (494, 286), (503, 232), (512, 176), (521, 232), (530, 286), (558, 323)]
+    paint(spire, vertical((176, rgb(92, 58, 92)), (323, rgb(44, 25, 54))))
+    stroke(paint, spire[:4], 3, rgb(255, 164, 118, 0.8))
+    paint(ellipse(512, 174, 7, 7), silhouette)
+    paint(box(509.5, 132, 514.5, 174), silhouette)
+    paint(box(499, 144, 525, 149), silhouette)
+
+    # Houses, the ones nearer the road drawn last. Chimneys first so the roofs cover their feet.
+    for cx, top in [(150, 478), (318, 496), (738, 486), (884, 468)]:
+        paint(box(cx, top, cx + 17, top + 60), silhouette)
+        paint(box(cx - 3, top - 5, cx + 20, top + 2), silhouette)
+    house(paint, 286, 404, 548, 482, 34, brick, [(300, 566)])
+    house(paint, 620, 742, 546, 478, 36, red, [(708, 564)])
+    house(paint, 96, 214, 536, 466, 0, red, [(132, 556), (172, 556)])
+    house(paint, 190, 300, 566, 514, 30, brown, [(206, 582)])
+    house(paint, 724, 830, 556, 500, 32, brick, [(798, 574)])
+    house(paint, 814, 924, 530, 456, 0, red, [(846, 552), (886, 552)])
+
+    # Wooden utility poles with sagging wires.
+    wood = rgb(30, 17, 36)
+    poles = [(178, 300), (846, 316)]
+    for x, top in poles:
+        paint([(x - 4, top), (x + 4, top), (x + 7, 645), (x - 7, 645)], wood)
+        for dy, half in [(12, 34), (38, 25)]:
+            paint(box(x - half, top + dy, x + half, top + dy + 6), wood)
+            for end in (-half + 3, -half * 0.45, half * 0.45, half - 3):
+                paint(box(x + end - 2.5, top + dy - 7, x + end + 2.5, top + dy), wood)
+
+    def wire(a, b, sag):
+        points = [(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t + sag * 4 * t * (1 - t)) for t in (i / 32 for i in range(33))]
+        stroke(paint, points, 2.2, rgb(30, 17, 36, 0.85))
+
+    (lx, ly), (rx, ry) = poles
+    for dy, half, sag in [(6, 31, 34), (32, 22, 40)]:
+        wire((lx + half, ly + dy), (rx - half, ry + dy), sag)
+        wire((90, ly + dy - 22), (lx - half, ly + dy), 18)
+        wire((rx + half, ry + dy), (934, ry + dy - 20), 16)
+
+
 def draw():
     # The macOS icon shape: a rounded square with a clear margin.
     shape = rounded(100, 100, 924, 924, 186)
@@ -122,22 +215,7 @@ def draw():
     paint(box(0, 100, SIZE, horizon), vertical((100, rgb(26, 28, 72)), (300, rgb(73, 49, 112)), (450, rgb(170, 76, 112)), (550, rgb(236, 122, 84)), (640, rgb(255, 190, 104))))
     paint(box(0, 250, SIZE, horizon), glow(512, 620, 430, rgb(255, 214, 140, 0.85)))
 
-    skyline = rgb(48, 27, 62)
-    # Old town roofs.
-    roofs = [(100, 600), (140, 566), (178, 598), (178, 575), (232, 575), (232, 606), (262, 560), (300, 560), (318, 600), (360, 584), (392, 604), (440, 590), (590, 590), (640, 604), (668, 566), (716, 596), (716, 578), (770, 578), (770, 556), (800, 540), (830, 556), (830, 600), (872, 572), (924, 596), (924, 645), (100, 645)]
-    paint(roofs, skyline)
-
-    # The Orthodox Cathedral: a tall central spire with lower towers round it.
-    def tower(cx, base, top, w, spire):
-        paint(box(cx - w / 2, top + spire, cx + w / 2, base), skyline)
-        paint([(cx - w * 0.66, top + spire + 4), (cx - w * 0.1, top + spire * 0.28), (cx, top), (cx + w * 0.1, top + spire * 0.28), (cx + w * 0.66, top + spire + 4)], skyline)
-        paint(box(cx - 1.6, top - 20, cx + 1.6, top + 4), skyline)
-        paint(box(cx - 7, top - 14, cx + 7, top - 11), skyline)
-
-    tower(512, 640, 192, 62, 150)
-    for dx, top, w, spire in [(-66, 306, 36, 92), (66, 306, 36, 92), (-122, 396, 30, 70), (122, 396, 30, 70), (-168, 470, 24, 52), (168, 470, 24, 52)]:
-        tower(512 + dx, 640, top, w, spire)
-    paint(box(322, 520, 702, 645), skyline)
+    village(paint)
 
     # The road, running back to the sunset.
     paint(box(0, horizon, SIZE, 924), vertical((horizon, rgb(74, 42, 66)), (720, rgb(34, 25, 42)), (924, rgb(12, 11, 18))))
