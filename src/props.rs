@@ -2340,7 +2340,7 @@ fn verge_parking(site: &Site, tiles: &mut Tiles, cars: &mut CarPark) {
 // ---------------------------------------------------------------- build
 
 pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
-    let started = std::time::Instant::now();
+    let started = bevy::platform::time::Instant::now();
     let mut map_res = map;
     let map = &map_res.0;
     let home = crate::proj(HOME_PLOT_LATLON.0, HOME_PLOT_LATLON.1);

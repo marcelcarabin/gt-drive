@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GTI Drive — Moșnița Veche</title>
+    <link data-trunk rel="rust" data-wasm-opt="2" data-bin="gti-drive" />
+    <style>
+      html, body { margin: 0; height: 100%; background: #cdd0d4; overflow: hidden; }
+      canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+      #loading {
+        position: fixed; inset: 0; display: flex; flex-direction: column;
+        align-items: center; justify-content: center; gap: 10px;
+        font: 500 20px system-ui, sans-serif; color: #1b1b1b;
+      }
+      #loading small { color: #555; font-size: 15px; }
+    </style>
+  </head>
+  <body>
+    <div id="loading">GTI Drive — loading…<small>Press ENTER to start the engine, W to drive</small></div>
+    <script type="module">
+      // Hide the loading splash once the game canvas appears.
+      const obs = new MutationObserver(() => {
+        if (document.querySelector('canvas')) {
+          document.getElementById('loading')?.remove();
+          obs.disconnect();
+        }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    </script>
+  </body>
+</html>

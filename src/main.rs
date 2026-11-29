@@ -122,11 +122,21 @@ fn main() {
 }
 
 fn load_map(mut commands: Commands) {
-    let bytes = std::fs::read(asset_path("map.bin")).expect("assets/map.bin: run tools/osm2map.py first");
-    commands.insert_resource(MapRes(Map::load(&bytes)));
+    commands.insert_resource(MapRes(Map::load(&map_bytes())));
+}
+
+/// Browser build: the map is baked into the wasm so there is no file to read.
+#[cfg(target_arch = "wasm32")]
+fn map_bytes() -> Vec<u8> {
+    include_bytes!("../assets/map.bin").to_vec()
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn map_bytes() -> Vec<u8> {
+    std::fs::read(asset_path("map.bin")).expect("assets/map.bin: run tools/osm2map.py first")
 }
 
 /// Next to the binary inside the .app, else the source tree's assets/.
+#[cfg(not(target_arch = "wasm32"))]
 fn asset_path(name: &str) -> std::path::PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -163,18 +173,21 @@ fn on_street(map: &Map, pin: Vec2, name: &str) -> Option<(Vec2, Vec2)> {
         .min_by(|a, b| a.0.distance_squared(pin).total_cmp(&b.0.distance_squared(pin)))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn home_path() -> std::path::PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     std::path::Path::new(&home).join("Library/Application Support/GTI Drive/home.txt")
 }
 
 /// The saved start: "x z dx dz" in map metres.
+#[cfg(not(target_arch = "wasm32"))]
 fn load_home() -> Option<(Vec2, Vec2)> {
     let text = std::fs::read_to_string(home_path()).ok()?;
     let v: Vec<f32> = text.split_whitespace().filter_map(|t| t.parse().ok()).collect();
     (v.len() == 4).then(|| (Vec2::new(v[0], v[1]), Vec2::new(v[2], v[3])))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn save_home(p: Vec2, d: Vec2) {
     let path = home_path();
     if let Some(dir) = path.parent() {
@@ -182,6 +195,14 @@ fn save_home(p: Vec2, d: Vec2) {
     }
     let _ = std::fs::write(path, format!("{} {} {} {}\n", p.x, p.y, d.x, d.y));
 }
+
+// Browser build: no filesystem, so the custom start spot is not persisted.
+#[cfg(target_arch = "wasm32")]
+fn load_home() -> Option<(Vec2, Vec2)> {
+    None
+}
+#[cfg(target_arch = "wasm32")]
+fn save_home(_p: Vec2, _d: Vec2) {}
 
 fn proj(lat: f64, lon: f64) -> Vec2 {
     let (lat0, lon0) = (45.75f64, 21.265f64);
@@ -519,22 +540,32 @@ fn sky_colour(dir: Vec3) -> LinearRgba {
 fn sky_texture() -> Image {
     let (w, h) = (SKY_PX.x as usize, SKY_PX.y as usize);
     let mut data = vec![0u8; w * h * 4];
-    // A few threads: this is a million and a quarter pixels of noise.
-    let rows = h.div_ceil(8);
-    std::thread::scope(|scope| {
-        for (band, chunk) in data.chunks_mut(rows * w * 4).enumerate() {
-            scope.spawn(move || {
-                for (i, px) in chunk.chunks_exact_mut(4).enumerate() {
-                    let (x, y) = (i % w, band * rows + i / w);
-                    let c = Srgba::from(sky_colour(sky_dir((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32)));
-                    // A speck of dither keeps the gradient from banding.
-                    let dither = ((x * 7919 + y * 6007) % 17) as f32 / 17.0 - 0.5;
-                    let byte = |v: f32| (v * 255.0 + dither + 0.5).clamp(0.0, 255.0) as u8;
-                    px.copy_from_slice(&[byte(c.red), byte(c.green), byte(c.blue), 255]);
-                }
-            });
+    // Fill one band of rows, starting at absolute row `y0`.
+    let fill = |chunk: &mut [u8], y0: usize| {
+        for (i, px) in chunk.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i % w, y0 + i / w);
+            let c = Srgba::from(sky_colour(sky_dir((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32)));
+            // A speck of dither keeps the gradient from banding.
+            let dither = ((x * 7919 + y * 6007) % 17) as f32 / 17.0 - 0.5;
+            let byte = |v: f32| (v * 255.0 + dither + 0.5).clamp(0.0, 255.0) as u8;
+            px.copy_from_slice(&[byte(c.red), byte(c.green), byte(c.blue), 255]);
         }
-    });
+    };
+    let rows = h.div_ceil(8);
+    // Browser wasm has no threads; fill serially. Native splits it across a few threads.
+    #[cfg(target_arch = "wasm32")]
+    fill(&mut data, 0);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // A few threads: this is a million and a quarter pixels of noise.
+        std::thread::scope(|scope| {
+            for (band, chunk) in data.chunks_mut(rows * w * 4).enumerate() {
+                let fill = &fill;
+                scope.spawn(move || fill(chunk, band * rows));
+            }
+        });
+    }
+    let _ = rows;
     Image::new(Extent3d { width: SKY_PX.x, height: SKY_PX.y, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD)
 }
 
@@ -1090,6 +1121,11 @@ fn debug_car(ui: Res<Ui>, cars: Query<&Car>) {
     }
 }
 
+// Browser build has no off-screen save or process exit; the shot harness is desktop-only.
+#[cfg(target_arch = "wasm32")]
+fn shots() {}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn shots(mut commands: Commands, mut ui: ResMut<Ui>, mut exit: MessageWriter<AppExit>) {
     let Ok(path) = std::env::var("GTI_SHOT") else { return };
     let frame: u32 = std::env::var("GTI_SHOT_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(240);
