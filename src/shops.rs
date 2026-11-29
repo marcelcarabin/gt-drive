@@ -153,6 +153,71 @@ fn sign_image(w: u32, h: u32, text: &str, bg: [u8; 4], fg: [u8; 4]) -> Image {
     image_from(w, h, buf)
 }
 
+/// Three tall arched niches with crude ochre/gold saint figures on pale plaster: the facade icons.
+fn icons_image() -> Image {
+    let (w, h) = (192u32, 256u32);
+    let plaster = [224, 214, 190, 255];
+    let frame = [150, 120, 70, 255];
+    let ochre = [196, 150, 60, 255];
+    let gold = [224, 190, 96, 255];
+    let halo = [236, 214, 120, 255];
+    let robe = [120, 70, 44, 255];
+    let mut buf = vec![plaster; (w * h) as usize];
+    let put = |buf: &mut Vec<[u8; 4]>, x: i32, y: i32, c: [u8; 4]| {
+        if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h {
+            buf[(y as u32 * w + x as u32) as usize] = c;
+        }
+    };
+    for n in 0..3i32 {
+        let cx = 32 + n * 64; // niche centre column
+        let (nw, top, bot) = (24i32, 20i32, 236i32); // niche half-width, extents
+        let arch_r = nw; // arch radius at the top
+        let arch_cy = top + arch_r;
+        for y in top..bot {
+            for x in (cx - nw)..=(cx + nw) {
+                // Inside the arched niche?
+                let inside = if y < arch_cy {
+                    let d = (((x - cx).pow(2) + (y - arch_cy).pow(2)) as f32).sqrt();
+                    d <= arch_r as f32
+                } else {
+                    true
+                };
+                if !inside {
+                    continue;
+                }
+                let edge = (x - cx).abs() >= nw - 2 || y >= bot - 2 || (y < arch_cy && {
+                    let d = (((x - cx).pow(2) + (y - arch_cy).pow(2)) as f32).sqrt();
+                    d >= arch_r as f32 - 2.0
+                });
+                put(&mut buf, x, y, if edge { frame } else { gold });
+            }
+        }
+        // A standing figure: halo, head, robe.
+        let fy = top + 40;
+        for y in -14..14i32 {
+            for x in -14..14i32 {
+                if x * x + y * y <= 196 && x * x + y * y >= 121 {
+                    put(&mut buf, cx + x, fy + y, halo);
+                }
+            }
+        }
+        for y in -10..10i32 {
+            for x in -10..10i32 {
+                if x * x + y * y <= 100 {
+                    put(&mut buf, cx + x, fy + y, ochre);
+                }
+            }
+        }
+        for y in 0..150i32 {
+            let hw = 16 - (y / 24);
+            for x in -hw..hw {
+                put(&mut buf, cx + x, fy + 16 + y, robe);
+            }
+        }
+    }
+    image_from(w, h, buf)
+}
+
 /// The Lidl mark: blue field, a yellow disk with a red ring up top, "LIDL" in a white band.
 fn lidl_image() -> Image {
     let (w, h) = (512u32, 512u32);
@@ -374,4 +439,238 @@ pub fn build(mut commands: Commands, mut map: ResMut<crate::MapRes>, mut meshes:
                 p.spawn((Mesh3d(meshes.add(Cuboid::new(0.6, 1.0, 0.6).mesh())), MeshMaterial3d(bin), Transform::from_xyz(4.0, 0.54, hdp + 2.0)));
             });
     }
+
+    // =============================================================== LANDMARK: ORTHODOX CHURCH
+    church(&mut commands, &mut map, &mut meshes, &mut mats, &mut images, base);
+}
+
+/// The Orthodox church of Moșnița Veche (Biserica ortodoxă, 85 Strada Bistrei): a white-rendered
+/// village church with a pitched nave, a semicircular apse, a tall bell tower over the painted
+/// facade, a churchyard fence, a few cemetery crosses and a small red-roofed annex.
+///
+/// Built in a local frame: +X runs along the nave toward the APSE (NE), -X toward the TOWER and
+/// FACADE (SW, facing the road), +Z across the width. A rotated parent sets it on the map.
+fn church(
+    commands: &mut Commands,
+    map: &mut ResMut<crate::MapRes>,
+    meshes: &mut ResMut<Assets<Mesh>>,
+    mats: &mut ResMut<Assets<StandardMaterial>>,
+    images: &mut ResMut<Assets<Image>>,
+    base: f32,
+) {
+    let solid = |mats: &mut Assets<StandardMaterial>, r: u8, g: u8, b: u8, rough: f32| {
+        mats.add(StandardMaterial { base_color: Color::srgb_u8(r, g, b), perceptual_roughness: rough, ..default() })
+    };
+
+    let center = Vec2::new(5374.1, 1805.1);
+    let u = Vec2::new(0.93, -0.37).normalize(); // local +X on the map, toward the apse (NE)
+    let perp = Vec2::new(u.y, -u.x); // local +Z on the map, across the width
+    let yaw = (-u.y).atan2(u.x); // local +X -> u
+
+    let (hl, hw, wall_h) = (9.35f32, 4.5f32, 8.0f32); // nave half-length, half-width, wall height
+
+    // Collision ring from the four outer nave corners.
+    let ring = vec![
+        center + u * hl + perp * hw,
+        center + u * hl - perp * hw,
+        center - u * hl - perp * hw,
+        center - u * hl + perp * hw,
+    ];
+    map.0.add_obstacle(ring, wall_h);
+    // The tower gets its own small block at the SW (facade) end.
+    let tc = center - u * hl;
+    let tr = vec![
+        tc + u * 2.5 + perp * 2.5,
+        tc + u * 2.5 - perp * 2.5,
+        tc - u * 2.5 - perp * 2.5,
+        tc - u * 2.5 + perp * 2.5,
+    ];
+    map.0.add_obstacle(tr, 24.0);
+
+    // Materials.
+    let render = solid(mats, 238, 240, 238, 0.9); // white render #eef0ee
+    let render2 = solid(mats, 228, 230, 226, 0.9); // a shade darker for cornices
+    let roofm = solid(mats, 122, 138, 134, 0.75); // tin grey-green #7a8a86
+    let tile = solid(mats, 158, 64, 42, 0.8); // red tile for the annex
+    let wood = solid(mats, 92, 44, 34, 0.7); // dark red-brown door
+    let stone = solid(mats, 196, 192, 182, 0.9); // fence pillars
+    let iron = solid(mats, 34, 34, 38, 0.5); // gate bars, louvers, crosses
+    let clockm = solid(mats, 244, 242, 236, 0.6); // clock face
+    let gold = solid(mats, 210, 176, 90, 0.4); // crosses / cap trim
+
+    let icon_tex = images.add(icons_image());
+    let icon_mat = mats.add(StandardMaterial { base_color_texture: Some(icon_tex), perceptual_roughness: 0.7, ..default() });
+
+    // --- Apse: a half-cylinder wall at the +X end, with a conical roof. ---
+    let apse_r = hw;
+    let apse_cx = hl; // apse circle centre on the nave end wall
+    let seg = 14;
+    let mut apse_tris: Vec<[Vec3; 3]> = Vec::new();
+    for i in 0..seg {
+        let a0 = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / seg as f32;
+        let a1 = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i + 1) as f32 / seg as f32;
+        let p0 = Vec3::new(apse_cx + apse_r * a0.cos(), 0.0, apse_r * a0.sin());
+        let p1 = Vec3::new(apse_cx + apse_r * a1.cos(), 0.0, apse_r * a1.sin());
+        let (t0, t1) = (p0 + Vec3::Y * wall_h, p1 + Vec3::Y * wall_h);
+        apse_tris.push([p0, p1, t1]);
+        apse_tris.push([p0, t1, t0]);
+    }
+    let apse_wall = tri_mesh(&apse_tris);
+    // Conical half-dome roof over the apse.
+    let apex = Vec3::new(apse_cx, wall_h + 3.2, 0.0);
+    let mut cone_tris: Vec<[Vec3; 3]> = Vec::new();
+    for i in 0..seg {
+        let a0 = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / seg as f32;
+        let a1 = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i + 1) as f32 / seg as f32;
+        let r = apse_r + 0.3;
+        let p0 = Vec3::new(apse_cx + r * a0.cos(), wall_h, r * a0.sin());
+        let p1 = Vec3::new(apse_cx + r * a1.cos(), wall_h, r * a1.sin());
+        cone_tris.push([p0, p1, apex]);
+    }
+    let apse_roof = tri_mesh(&cone_tris);
+
+    // --- Nave gable roof: ridge along X at z=0, eaves at z=±(hw+0.3). ---
+    let (ex, ry) = (hw + 0.4, wall_h + 3.2);
+    let rl = Vec3::new(-hl, ry, 0.0);
+    let rr = Vec3::new(hl, ry, 0.0);
+    let (fl, fr, bl, br) = (
+        Vec3::new(-hl, wall_h, ex),
+        Vec3::new(hl, wall_h, ex),
+        Vec3::new(-hl, wall_h, -ex),
+        Vec3::new(hl, wall_h, -ex),
+    );
+    let nave_roof = tri_mesh(&[
+        [fl, fr, rr], [fl, rr, rl], // +Z slope
+        [br, bl, rl], [br, rl, rr], // -Z slope
+        [fl, rl, bl],               // -X gable fill
+        [fr, br, rr],               // +X gable fill
+    ]);
+
+    commands
+        .spawn((Transform { translation: Vec3::new(center.x, base, center.y), rotation: Quat::from_rotation_y(yaw), ..default() }, Visibility::default()))
+        .with_children(|p| {
+            // Nave body.
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(hl * 2.0, wall_h, hw * 2.0).mesh())), MeshMaterial3d(render.clone()), Transform::from_xyz(0.0, wall_h / 2.0, 0.0)));
+            // Plinth.
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(hl * 2.0 + 0.2, 0.6, hw * 2.0 + 0.2).mesh())), MeshMaterial3d(render2.clone()), Transform::from_xyz(0.0, 0.3, 0.0)));
+            // Roofs.
+            p.spawn((Mesh3d(meshes.add(nave_roof)), MeshMaterial3d(roofm.clone()), Transform::IDENTITY));
+            p.spawn((Mesh3d(meshes.add(apse_wall)), MeshMaterial3d(render.clone()), Transform::IDENTITY));
+            p.spawn((Mesh3d(meshes.add(apse_roof)), MeshMaterial3d(roofm.clone()), Transform::IDENTITY));
+
+            // Nave side windows: tall arched-feel panels along both long walls.
+            let winm = mats.add(StandardMaterial { base_color: Color::srgb_u8(30, 40, 56), perceptual_roughness: 0.1, reflectance: 0.5, ..default() });
+            for i in -2..=2 {
+                let x = i as f32 * 3.2;
+                for &zs in &[hw + 0.02, -hw - 0.02] {
+                    p.spawn((Mesh3d(meshes.add(Cuboid::new(1.0, 2.8, 0.1).mesh())), MeshMaterial3d(render2.clone()), Transform::from_xyz(x, 3.6, zs)));
+                    p.spawn((Mesh3d(meshes.add(Cuboid::new(0.7, 2.4, 0.14).mesh())), MeshMaterial3d(winm.clone()), Transform::from_xyz(x, 3.6, zs)));
+                }
+            }
+
+            // Small stone cross above the apse.
+            let apx = apse_cx + 0.5;
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(0.2, 1.4, 0.2).mesh())), MeshMaterial3d(stone.clone()), Transform::from_xyz(apx, wall_h + 3.8, 0.0)));
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(0.2, 0.2, 0.9).mesh())), MeshMaterial3d(stone.clone()), Transform::from_xyz(apx, wall_h + 4.0, 0.0)));
+
+            // ---------------------------------------------------------------- BELL TOWER (−X end)
+            let tx = -hl; // tower centred over the facade wall
+            let stages = [(0.0f32, 8.0f32, 5.0f32), (8.0, 16.0, 4.6), (16.0, 21.0, 4.2)];
+            for &(y0, y1, s) in &stages {
+                p.spawn((Mesh3d(meshes.add(Cuboid::new(s, y1 - y0, s).mesh())), MeshMaterial3d(render.clone()), Transform::from_xyz(tx, (y0 + y1) / 2.0, 0.0)));
+                // String-course cornice at each stage top.
+                p.spawn((Mesh3d(meshes.add(Cuboid::new(s + 0.4, 0.4, s + 0.4).mesh())), MeshMaterial3d(render2.clone()), Transform::from_xyz(tx, y1, 0.0)));
+            }
+            // Dark louvered belfry openings on all four faces of the top stage.
+            for &(dx, dz) in &[(-2.12f32, 0.0f32), (2.12, 0.0), (0.0, -2.12), (0.0, 2.12)] {
+                let (sx, sz) = if dx.abs() > dz.abs() { (0.2, 2.2) } else { (2.2, 0.2) };
+                p.spawn((Mesh3d(meshes.add(Cuboid::new(sx, 3.0, sz).mesh())), MeshMaterial3d(iron.clone()), Transform::from_xyz(tx + dx, 18.3, dz)));
+            }
+            // Round clock face near the top, on the facade (−X) side.
+            p.spawn((Mesh3d(meshes.add(Cylinder::new(0.9, 0.2).mesh())), MeshMaterial3d(clockm.clone()), Transform { translation: Vec3::new(tx - 2.12, 20.3, 0.0), rotation: Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), ..default() }));
+            // Spire: a slender pyramid cap, with a cross on top.
+            let spire = {
+                let s = 2.1f32;
+                let apx2 = Vec3::new(tx, 26.5, 0.0);
+                let c = [
+                    Vec3::new(tx - s, 21.0, -s), Vec3::new(tx + s, 21.0, -s),
+                    Vec3::new(tx + s, 21.0, s), Vec3::new(tx - s, 21.0, s),
+                ];
+                tri_mesh(&[
+                    [c[0], c[1], apx2], [c[1], c[2], apx2],
+                    [c[2], c[3], apx2], [c[3], c[0], apx2],
+                ])
+            };
+            p.spawn((Mesh3d(meshes.add(spire)), MeshMaterial3d(roofm.clone())));
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(0.18, 1.6, 0.18).mesh())), MeshMaterial3d(gold.clone()), Transform::from_xyz(tx, 27.4, 0.0)));
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(0.18, 0.18, 0.9).mesh())), MeshMaterial3d(gold.clone()), Transform::from_xyz(tx, 27.6, 0.0)));
+
+            // ---------------------------------------------------------------- FACADE (−X face)
+            let fx = -hl - 2.52; // just outside the facade wall / tower base
+            // Curved baroque pediment: a stepped gable above the entrance.
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(0.3, 1.6, 4.2).mesh())), MeshMaterial3d(render2.clone()), Transform::from_xyz(fx, 8.8, 0.0)));
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(0.3, 1.2, 2.6).mesh())), MeshMaterial3d(render2.clone()), Transform::from_xyz(fx, 9.8, 0.0)));
+            // Three painted icon niches (generated texture) across the facade.
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(0.2, 3.2, 4.2).mesh())), MeshMaterial3d(icon_mat.clone()), Transform::from_xyz(fx, 5.6, 0.0), NotShadowCaster));
+            // Tall arched wooden double door at the centre base.
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(0.2, 3.4, 1.9).mesh())), MeshMaterial3d(render2.clone()), Transform::from_xyz(fx + 0.01, 1.9, 0.0)));
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(0.24, 3.0, 1.5).mesh())), MeshMaterial3d(wood.clone()), Transform::from_xyz(fx - 0.04, 1.7, 0.0)));
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(0.26, 3.0, 0.08).mesh())), MeshMaterial3d(iron.clone()), Transform::from_xyz(fx - 0.06, 1.7, 0.0)));
+
+            // ---------------------------------------------------------------- ANNEX (red hip roof)
+            // A small building to the left of the facade (toward −Z of the facade).
+            {
+                let (ax, az) = (-hl - 4.0, -8.5);
+                p.spawn((Mesh3d(meshes.add(Cuboid::new(4.0, 2.8, 3.4).mesh())), MeshMaterial3d(render.clone()), Transform::from_xyz(ax, 1.4, az)));
+                let (ex2, ez2, ay, rx2) = (2.2f32, 1.9f32, 2.8 + 1.2, 0.8f32);
+                let eave = |sx: f32, sz: f32| Vec3::new(ax + sx * ex2, 2.8, az + sz * ez2);
+                let (rl2, rr2) = (Vec3::new(ax - rx2, ay, az), Vec3::new(ax + rx2, ay, az));
+                let (ff, fb, bf, bb) = (eave(1.0, 1.0), eave(-1.0, 1.0), eave(1.0, -1.0), eave(-1.0, -1.0));
+                let hip = tri_mesh(&[
+                    [fb, ff, rr2], [fb, rr2, rl2],
+                    [bf, bb, rl2], [bf, rl2, rr2],
+                    [bb, fb, rl2], [ff, bf, rr2],
+                ]);
+                p.spawn((Mesh3d(meshes.add(hip)), MeshMaterial3d(tile.clone())));
+            }
+
+            // ---------------------------------------------------------------- CEMETERY crosses (+Z side)
+            for i in 0..4 {
+                let (cx, cz) = (-4.0 + i as f32 * 2.4, hw + 6.0);
+                p.spawn((Mesh3d(meshes.add(Cuboid::new(0.15, 1.3, 0.15).mesh())), MeshMaterial3d(stone.clone()), Transform::from_xyz(cx, 0.65, cz)));
+                p.spawn((Mesh3d(meshes.add(Cuboid::new(0.15, 0.15, 0.7).mesh())), MeshMaterial3d(stone.clone()), Transform::from_xyz(cx, 1.05, cz)));
+            }
+
+            // ---------------------------------------------------------------- CHURCHYARD FENCE
+            let (fhl, fhw) = (hl + 7.0, hw + 9.0); // yard half-extents
+            // Perimeter pillars with low wall segments between them.
+            let nx = 7;
+            let nz = 5;
+            for i in 0..=nx {
+                let x = -fhl + 2.0 * fhl * i as f32 / nx as f32;
+                for &z in &[-fhw, fhw] {
+                    p.spawn((Mesh3d(meshes.add(Cuboid::new(0.5, 1.6, 0.5).mesh())), MeshMaterial3d(stone.clone()), Transform::from_xyz(x, 0.8, z)));
+                    if i < nx {
+                        let xw = x + fhl / nx as f32;
+                        p.spawn((Mesh3d(meshes.add(Cuboid::new(2.0 * fhl / nx as f32 - 0.5, 0.8, 0.25).mesh())), MeshMaterial3d(render.clone()), Transform::from_xyz(xw, 0.4, z)));
+                    }
+                }
+            }
+            for j in 0..=nz {
+                let z = -fhw + 2.0 * fhw * j as f32 / nz as f32;
+                for &x in &[-fhl, fhl] {
+                    p.spawn((Mesh3d(meshes.add(Cuboid::new(0.5, 1.6, 0.5).mesh())), MeshMaterial3d(stone.clone()), Transform::from_xyz(x, 0.8, z)));
+                    // Leave the front (−X) wall open where the gate is; wall the rest.
+                    if j < nz && !(x < 0.0 && (z + fhw / nz as f32).abs() < fhw * 0.5) {
+                        let zw = z + fhw / nz as f32;
+                        p.spawn((Mesh3d(meshes.add(Cuboid::new(0.25, 0.8, 2.0 * fhw / nz as f32 - 0.5).mesh())), MeshMaterial3d(render.clone()), Transform::from_xyz(x, 0.4, zw)));
+                    }
+                }
+            }
+            // Wrought-iron gate: thin dark vertical bars at the front (−X), centred.
+            for i in -5..=5 {
+                p.spawn((Mesh3d(meshes.add(Cuboid::new(0.08, 1.5, 0.08).mesh())), MeshMaterial3d(iron.clone()), Transform::from_xyz(-fhl, 0.75, i as f32 * 0.45)));
+            }
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(0.1, 0.1, 5.0).mesh())), MeshMaterial3d(iron.clone()), Transform::from_xyz(-fhl, 1.5, 0.0)));
+        });
 }
