@@ -94,6 +94,26 @@ const LANDMARKS: [(&str, f64, f64); 12] = [
     ("Calea Șagului", 45.7294, 21.2108),
 ];
 
+fn home_path() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    std::path::Path::new(&home).join("Library/Application Support/GTI Drive/home.txt")
+}
+
+/// The saved start: "x z dx dz" in map metres.
+fn load_home() -> Option<(Vec2, Vec2)> {
+    let text = std::fs::read_to_string(home_path()).ok()?;
+    let v: Vec<f32> = text.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+    (v.len() == 4).then(|| (Vec2::new(v[0], v[1]), Vec2::new(v[2], v[3])))
+}
+
+fn save_home(p: Vec2, d: Vec2) {
+    let path = home_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, format!("{} {} {} {}\n", p.x, p.y, d.x, d.y));
+}
+
 fn proj(lat: f64, lon: f64) -> Vec2 {
     let (lat0, lon0) = (45.75f64, 21.265f64);
     let kx = lat0.to_radians().cos() * 111_320.0;
@@ -110,6 +130,22 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
             map.nearest_road(p, 500.0).map(|(q, d, _)| (name.to_string(), q, d))
         })
         .collect();
+    // Home (0.0, 0.0): up the lane north of the
+    // main street. The car starts there facing Strada Mare; G saves a different spot.
+    let home = load_home().or_else(|| {
+        let pin = proj(0.0, 0.0);
+        let street = map
+            .roads
+            .iter()
+            .filter(|r| r.name == "Strada Mare" && r.kind.drivable())
+            .flat_map(|r| r.pts.windows(2).map(|s| map::closest_on_segment(pin, s[0], s[1])))
+            .min_by(|a, b| a.distance(pin).total_cmp(&b.distance(pin)))?;
+        Some((pin, (street - pin).normalize_or_zero()))
+    });
+    let mut spots = spots;
+    if let Some((p, d)) = home {
+        spots.insert(0, ("Acasă: Strada Mare".to_string(), p, d));
+    }
     let start = std::env::var("GTI_AT").ok().and_then(|n| spots.iter().find(|s| s.0.to_lowercase().contains(&n.to_lowercase())).cloned()).unwrap_or_else(|| spots[0].clone());
     let heading = start.2.y.atan2(start.2.x);
     let mut c = Car::new(start.1, heading);
@@ -191,7 +227,7 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
 
 const MINI: f32 = 260.0;
 const MINI_ZOOM: f32 = 1.4;
-const HELP: &str = "W/S gas, brake · A/D steer · Space handbrake · T manual gears (Q/E shift) · C camera · M map, click to drive there · 1-9 places · R back on the road · N mute · F full screen · H hide help";
+const HELP: &str = "W/S gas, brake · A/D steer · Space handbrake · T manual gears (Q/E shift) · C camera · M map, click to drive there · 0 home · G save home here · 1-9 places · R back on the road · N mute · F full screen · H hide help";
 
 #[derive(Component)]
 struct Speed;
@@ -459,6 +495,21 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, map: Res<MapRes>, m
     if keys.just_pressed(KeyCode::KeyF) {
         if let Ok(mut w) = windows.single_mut() {
             w.mode = if w.mode == WindowMode::Windowed { WindowMode::BorderlessFullscreen(MonitorSelection::Current) } else { WindowMode::Windowed };
+        }
+    }
+    if keys.just_pressed(KeyCode::KeyG) {
+        // Save this spot as home: the game starts here from now on.
+        let d = car.forward();
+        save_home(car.pos, d);
+        if let Some(s) = ui.spots.get_mut(0).filter(|s| s.0.starts_with("Acasă")) {
+            s.1 = car.pos;
+            s.2 = d;
+        }
+    }
+    if keys.just_pressed(KeyCode::Digit0) {
+        if let Some(s) = ui.spots.first().cloned() {
+            car.place(s.1, s.2.y.atan2(s.2.x));
+            ui.show_map = false;
         }
     }
     if keys.just_pressed(KeyCode::KeyR) {
