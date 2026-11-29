@@ -868,7 +868,11 @@ fn hud(
     }
     if ui.frame % 10 == 0 {
         let m = &map.0;
-        let name = m.road_at(car.pos).map(|r| r.name.clone()).filter(|n| !n.is_empty()).or_else(|| m.nearest_road(car.pos, 25.0).map(|r| r.2.name.clone()).filter(|n| !n.is_empty()));
+        let name = if home::in_home_zone(car.pos) {
+            Some("Strada Mare".to_string())
+        } else {
+            m.road_at(car.pos).map(|r| r.name.clone()).filter(|n| !n.is_empty()).or_else(|| m.nearest_road(car.pos, 25.0).map(|r| r.2.name.clone()).filter(|n| !n.is_empty()))
+        };
         let place = m
             .places
             .iter()
