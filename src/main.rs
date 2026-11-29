@@ -9,6 +9,7 @@ mod sound;
 mod world;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::camera::Exposure;
 use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster};
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -27,6 +28,15 @@ pub struct MapRes(pub Map);
 
 #[derive(Resource, Default)]
 pub struct Muted(pub bool);
+
+/// Mouse-drag orbit: extra yaw/pitch the viewer adds by dragging, around the car.
+#[derive(Resource, Default)]
+struct Orbit {
+    /// Yaw offset, radians, added to the chase yaw.
+    yaw: f32,
+    /// Pitch offset, radians, above the chase line.
+    pitch: f32,
+}
 
 #[derive(Resource)]
 struct Ui {
@@ -94,6 +104,7 @@ fn main() {
         .insert_resource(GlobalAmbientLight { color: Color::srgb(0.82, 0.88, 1.0), brightness: AMBIENT_BRIGHTNESS, affects_lightmapped_meshes: true })
         .insert_resource(DirectionalLightShadowMap { size: 4096 })
         .insert_resource(Muted(shot.is_some()))
+        .init_resource::<Orbit>()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "GTI Drive — Moșnița Veche".into(),
@@ -104,7 +115,7 @@ fn main() {
         }))
         .add_plugins((car::plugin, sound::plugin))
         .add_systems(Startup, (load_map, (world::build, home::build, props::build, setup, sound::setup)).chain())
-        .add_systems(Update, (drive, car::update_model, follow_camera, sky_follow, hud, minimap, big_map, keys, sound::update, shots).chain())
+        .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, sound::update, shots).chain())
         .run();
 }
 
@@ -720,7 +731,28 @@ struct ChaseCam {
     time: f32,
 }
 
-fn follow_camera(time: Res<Time>, ui: Res<Ui>, map: Res<MapRes>, cars: Query<&Car>, mut cam: Query<(&mut Transform, &mut Projection), With<Camera3d>>, mut s: Local<ChaseCam>) {
+/// Drag with the left mouse button to orbit the camera around the car.
+/// The offset eases back to behind the car once you drive on.
+fn orbit_input(time: Res<Time>, buttons: Res<ButtonInput<MouseButton>>, motion: Res<AccumulatedMouseMotion>, cars: Query<&Car>, mut orbit: ResMut<Orbit>) {
+    let dragging = buttons.pressed(MouseButton::Left);
+    if dragging {
+        let d = motion.delta;
+        orbit.yaw -= d.x * 0.006;
+        orbit.pitch = (orbit.pitch - d.y * 0.006).clamp(-0.25, 1.2);
+        orbit.yaw = orbit.yaw.rem_euclid(std::f32::consts::TAU);
+    } else if let Ok(car) = cars.single() {
+        // Recenter only while moving, so a parked view stays where you left it.
+        if car.speed() > 3.0 {
+            let dt = time.delta_secs().clamp(0.001, 0.05);
+            let ease = 1.0 - (-1.5 * dt).exp();
+            let turn = (-orbit.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            orbit.yaw += turn * ease;
+            orbit.pitch += -orbit.pitch * ease;
+        }
+    }
+}
+
+fn follow_camera(time: Res<Time>, ui: Res<Ui>, map: Res<MapRes>, orbit: Res<Orbit>, cars: Query<&Car>, mut cam: Query<(&mut Transform, &mut Projection), With<Camera3d>>, mut s: Local<ChaseCam>) {
     let (Ok(car), Ok((mut t, mut proj))) = (cars.single(), cam.single_mut()) else { return };
     let dt = time.delta_secs().clamp(0.001, 0.05);
     let ease = |rate: f32| 1.0 - (-rate * dt).exp();
@@ -762,9 +794,12 @@ fn follow_camera(time: Res<Time>, ui: Res<Ui>, map: Res<MapRes>, cars: Query<&Ca
         s.reach = 1.0;
         fov = 64.0 + speed * 0.2;
     } else {
-        let f3 = Vec3::new(s.yaw.cos(), 0.0, s.yaw.sin());
+        let yaw = s.yaw + orbit.yaw;
+        let f3 = Vec3::new(yaw.cos(), 0.0, yaw.sin());
         let anchor = base + Vec3::Y * 1.35;
-        let mut eye = base - f3 * (s.back + s.lag) + Vec3::Y * s.height;
+        let dist = s.back + s.lag;
+        let (ps, pc) = orbit.pitch.sin_cos();
+        let mut eye = base - f3 * (dist * pc) + Vec3::Y * (s.height + dist * ps);
         if ui.camera < 2 {
             let (hard, soft) = camera_room(&map.0, anchor, eye);
             // In fast, out gently, and never past the wall.
