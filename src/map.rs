@@ -38,6 +38,8 @@ pub struct Road {
     pub oneway: bool,
     pub name: String,
     pub pts: Vec<Vec2>,
+    /// Does the road run through a village (see `Map::is_village`)? Village streets are narrower.
+    pub village: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +92,17 @@ pub struct Place {
     pub pos: Vec2,
 }
 
+/// A speed hump from OpenStreetMap's traffic_calming nodes, laid across its road.
+pub struct Bump {
+    pub pos: Vec2,
+    /// Unit vector along the road.
+    pub dir: Vec2,
+    /// Width of the road there.
+    pub width: f32,
+    /// A raised table with a zebra crossing on it, as opposed to a plain narrow hump.
+    pub table: bool,
+}
+
 pub struct Map {
     pub roads: Vec<Road>,
     pub buildings: Vec<Building>,
@@ -99,6 +112,8 @@ pub struct Map {
     pub trees: Vec<Vec2>,
     pub signals: Vec<Vec2>,
     pub places: Vec<Place>,
+    pub bumps: Vec<Bump>,
+    villages: Vec<Vec2>,
     pub min: Vec2,
     pub max: Vec2,
     building_grid: Grid,
@@ -107,6 +122,31 @@ pub struct Map {
 }
 
 const CELL: f32 = 48.0;
+
+/// Piața Unirii (45.7577 N, 21.2291 E) in map metres: the middle of Timișoara.
+pub const CITY_CENTRE: Vec2 = Vec2::new(-2788.0, -851.0);
+// The village rule. Keep in step with is_village() in tools/osm2map.py.
+/// Everything further than this from the centre is countryside.
+const VILLAGE_BEYOND: f32 = 4900.0;
+/// Closer in, only land this near a village's own place node counts, and never inside `CITY_ONLY`.
+const VILLAGE_REACH: f32 = 1800.0;
+const CITY_ONLY: f32 = 3800.0;
+
+fn village_rule(p: Vec2, villages: &[Vec2]) -> bool {
+    let d = p.distance(CITY_CENTRE);
+    d > VILLAGE_BEYOND || (d > CITY_ONLY && villages.iter().any(|v| v.distance(p) < VILLAGE_REACH))
+}
+
+/// The widest a village street of this kind gets, in metres.
+fn village_width(kind: RoadKind) -> f32 {
+    match kind {
+        RoadKind::Primary => 7.5,
+        RoadKind::Secondary => 6.4,
+        RoadKind::Tertiary => 6.0,
+        RoadKind::Residential => 5.6,
+        _ => f32::MAX,
+    }
+}
 
 /// Lists of item ids per square cell.
 #[derive(Default)]
@@ -174,9 +214,9 @@ fn bounds(pts: &[Vec2]) -> (Vec2, Vec2) {
 
 impl Map {
     pub fn load(bytes: &[u8]) -> Map {
-        assert!(bytes.starts_with(b"GTIMAP1\0"), "not a map file");
+        assert!(bytes.starts_with(b"GTIMAP2\0"), "not a map file (or an old one: run tools/osm2map.py)");
         let mut r = Reader { b: bytes, i: 8 };
-        let roads = (0..r.u32())
+        let mut roads = (0..r.u32())
             .map(|_| {
                 let kind = RoadKind::from(r.u8());
                 let width = r.f32();
@@ -185,7 +225,7 @@ impl Map {
                 let oneway = r.u8() != 0;
                 let name = r.s();
                 let pts = r.pts();
-                Road { kind, width, dirt, bridge, oneway, name, pts }
+                Road { kind, width, dirt, bridge, oneway, name, pts, village: false }
             })
             .collect::<Vec<_>>();
         let buildings = (0..r.u32())
@@ -219,7 +259,17 @@ impl Map {
                 let kind = r.s();
                 Place { name, kind, pos: Vec2::new(r.f32(), r.f32()) }
             })
-            .collect();
+            .collect::<Vec<Place>>();
+        let calming = (0..r.u32()).map(|_| (r.u8() == 0, Vec2::new(r.f32(), r.f32()))).collect::<Vec<_>>();
+
+        let villages = places.iter().filter(|p| p.kind == "village" || p.kind == "hamlet").map(|p| p.pos).collect::<Vec<_>>();
+        for road in &mut roads {
+            road.village = !road.pts.is_empty() && village_rule(road.pts[road.pts.len() / 2], &villages);
+            // One-way carriageways keep their mapped width.
+            if road.village && !road.oneway {
+                road.width = road.width.min(village_width(road.kind));
+            }
+        }
 
         let mut building_grid = Grid::default();
         for (i, b) in buildings.iter().enumerate() {
@@ -249,7 +299,35 @@ impl Map {
                 water_grid.insert_box((i + water.len()) as u32, s[0].min(s[1]) - pad, s[0].max(s[1]) + pad);
             }
         }
-        Map { roads, buildings, water, rivers, land, trees, signals, places, min, max, building_grid, road_grid, water_grid }
+        let mut map = Map { roads, buildings, water, rivers, land, trees, signals, places, bumps: Vec::new(), villages, min, max, building_grid, road_grid, water_grid };
+        map.bumps = calming.into_iter().filter_map(|(table, p)| map.bump_at(p, table)).collect();
+        map
+    }
+
+    /// Is `p` in a village (Moșnița, Ghiroda, Dumbrăvița, Giroc, Urseni, the countryside)
+    /// rather than in the city of Timișoara?
+    pub fn is_village(&self, p: Vec2) -> bool {
+        village_rule(p, &self.villages)
+    }
+
+    /// Lays a speed hump across the paved road that passes through `p`.
+    fn bump_at(&self, p: Vec2, table: bool) -> Option<Bump> {
+        let mut best: Option<(f32, Bump)> = None;
+        for &i in self.road_grid.near(p) {
+            let r = &self.roads[i as usize];
+            if !r.kind.drivable() || r.dirt || r.kind == RoadKind::Track {
+                continue;
+            }
+            for s in r.pts.windows(2) {
+                let c = closest_on_segment(p, s[0], s[1]);
+                let d = c.distance(p);
+                let dir = (s[1] - s[0]).normalize_or_zero();
+                if d < 3.0 && dir != Vec2::ZERO && best.as_ref().is_none_or(|b| d < b.0) {
+                    best = Some((d, Bump { pos: c, dir, width: r.width, table }));
+                }
+            }
+        }
+        best.map(|b| b.1)
     }
 
     /// Buildings whose boxes touch the cell of `p`.

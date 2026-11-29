@@ -21,6 +21,15 @@ def proj(lat, lon):
     return ((lon - LON0) * KX, -(lat - LAT0) * KZ)
 
 
+UNIRII = proj(45.7577, 21.2291)
+
+
+def is_village(x, z, villages):
+    """Village or city? Keep in step with village_rule() in src/map.rs."""
+    d = math.hypot(x - UNIRII[0], z - UNIRII[1])
+    return d > 4900 or (d > 3800 and any(math.hypot(x - vx, z - vz) < 1800 for vx, vz in villages))
+
+
 _CACHE = None
 
 
@@ -108,7 +117,7 @@ def close(a, b):
 
 class W:
     def __init__(self):
-        self.b = bytearray(b"GTIMAP1\0")
+        self.b = bytearray(b"GTIMAP2\0")
 
     def u8(self, v):
         self.b += struct.pack("<B", v)
@@ -149,6 +158,8 @@ LAND = {
 
 def main():
     w = W()
+    villages = [proj(el["lat"], el["lon"]) for el in load("pois")
+                if el["type"] == "node" and el["tags"].get("place") in ("village", "hamlet")]
 
     # Roads and rails.
     roads = []
@@ -193,7 +204,7 @@ def main():
             if k in seen:
                 continue  # the same outline mapped twice (way and relation)
             seen.add(k)
-            h = height(t, kind_tag, cx, cz, ring)
+            h = height(t, kind_tag, cx, cz, ring, villages)
             kind = {"house": 0, "detached": 0, "semidetached_house": 0, "residential": 0, "terrace": 0, "bungalow": 0,
                     "apartments": 1, "dormitory": 1, "hotel": 1,
                     "industrial": 2, "warehouse": 2, "manufacture": 2, "hangar": 2, "garage": 2, "garages": 2, "shed": 2, "roof": 2,
@@ -201,7 +212,7 @@ def main():
                     "commercial": 4, "retail": 4, "office": 4, "supermarket": 4, "public": 4, "school": 4, "university": 4,
                     "hospital": 4, "civic": 4, "government": 4}.get(kind_tag, 5)
             bl.append((h, kind, ring))
-    filled = fill_houses(roads, bl)
+    filled = fill_houses(roads, bl, villages)
     bl.extend(filled)
     print("generated houses:", len(filled))
     w.u32(len(bl))
@@ -270,13 +281,39 @@ def main():
     for name, kind, (x, z) in places:
         w.s(name); w.s(kind); w.f32(x); w.f32(z)
 
+    # Speed humps and tables.
+    calming = []
+    for t, p in calming_points():
+        if all(math.hypot(p[0] - q[0], p[1] - q[1]) > 6.0 for _, q in calming):
+            calming.append((t, p))
+    w.u32(len(calming))
+    for t, (x, z) in calming:
+        w.u8(t); w.f32(x); w.f32(z)
+
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     open(OUT, "wb").write(w.b)
     print(f"roads {len(roads)}  buildings {len(bl)}  water {len(areas)}+{len(lines)}  land {len(land)}  "
-          f"trees {len(trees)}  signals {len(signals)}  places {len(places)}  -> {len(w.b) / 1e6:.1f} MB")
+          f"trees {len(trees)}  signals {len(signals)}  places {len(places)}  bumps {len(calming)}  -> {len(w.b) / 1e6:.1f} MB")
 
 
-def fill_houses(roads, bl):
+def calming_points():
+    """(0 table | 1 hump, position) for every traffic_calming feature. They are read straight
+    from the export because load() files them under roads or points depending on other tags."""
+    for line in open(os.path.join(ROOT, "data", "tm.geojsonseq")):
+        if '"traffic_calming"' not in line:
+            continue
+        f = json.loads(line.strip().lstrip("\x1e"))
+        kind = {"table": 0, "bump": 1, "hump": 1}.get(f["properties"].get("traffic_calming"))
+        g = f["geometry"]
+        if kind is None or g["type"] not in ("Point", "LineString"):
+            continue
+        c = g["coordinates"]
+        if g["type"] == "LineString":
+            c = [(c[0][i] + c[-1][i]) / 2 for i in (0, 1)] if len(c) == 2 else c[len(c) // 2]
+        yield kind, proj(c[1], c[0])
+
+
+def fill_houses(roads, bl, villages):
     """OSM lacks many house outlines (Mosnita above all). Line residential streets that have
     no buildings beside them with plausible detached houses: one plot every ~17 m per side."""
     import random
@@ -318,6 +355,18 @@ def fill_houses(roads, bl):
                         return True
         return False
 
+    def add(cx, cz, ux, uz, w, d, h, kind, gap):
+        """A w (along the street) by d rectangle, if it keeps clear of buildings and roads."""
+        rad = math.hypot(w, d) / 2
+        if near_building(cx, cz, rad + gap) or near_road(cx, cz, rad + 1.0):
+            return False
+        nx, nz = -uz, ux
+        ring = [(cx + ux * sx * w / 2 + nx * sz * d / 2, cz + uz * sx * w / 2 + nz * sz * d / 2)
+                for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1))]
+        out.append((h, kind, ring))
+        occ.setdefault(key(cx, cz), []).append((cx, cz, rad))
+        return True
+
     out = []
     for kind, width, dirt, _b, _o, _n, pts in roads:
         if kind != 4 or dirt:
@@ -328,25 +377,41 @@ def fill_houses(roads, bl):
                 continue
             ux, uz = (b[0] - a[0]) / L, (b[1] - a[1]) / L
             nx, nz = -uz, ux
+            village = is_village((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, villages)
+            # Plots still unbuilt on each side: village streets have whole fields between houses.
+            skip = {-1: 0, 1: 0}
             t = 8.0
             while t < L - 8.0:
                 for side in (-1, 1):
-                    if rnd.random() < 0.12:
-                        continue  # an empty plot now and then
-                    w = rnd.uniform(8.5, 12.0)
-                    d = rnd.uniform(9.0, 13.0)
-                    back = width / 2 + rnd.uniform(4.0, 7.0)
-                    cx = a[0] + ux * t + nx * side * (back + d / 2)
-                    cz = a[1] + uz * t + nz * side * (back + d / 2)
-                    rad = math.hypot(w, d) / 2
-                    if near_building(cx, cz, rad + 2.0) or near_road(cx, cz, rad + 1.0):
-                        continue
-                    ring = []
-                    for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)):
-                        ring.append((cx + ux * sx * w / 2 + nx * sz * d / 2, cz + uz * sx * w / 2 + nz * sz * d / 2))
-                    out.append((rnd.choice((4.2, 4.6, 5.0, 6.5, 7.5)), 0, ring))
-                    occ.setdefault(key(cx, cz), []).append((cx, cz, rad))
-                t += rnd.uniform(15.0, 19.0)
+                    if village:
+                        if skip[side] > 0:
+                            skip[side] -= 1
+                            continue
+                        if rnd.random() < 0.13:
+                            skip[side] = rnd.choice((0, 0, 1, 2))
+                            continue
+                        w = rnd.uniform(8.0, 12.5)
+                        d = rnd.uniform(8.0, 12.0)
+                        # The plot line (fence) is ~3 m off the asphalt; the house stands 3-8 m behind it.
+                        back = min(width, 5.6) / 2 + 3.0 + rnd.uniform(3.0, 8.0)
+                        h = rnd.choice((3.4, 3.5, 3.7, 5.9, 6.1, 6.3))
+                    else:
+                        if rnd.random() < 0.12:
+                            continue  # an empty plot now and then
+                        w = rnd.uniform(8.5, 12.0)
+                        d = rnd.uniform(9.0, 13.0)
+                        back = width / 2 + rnd.uniform(4.0, 7.0)
+                        h = rnd.choice((4.2, 4.6, 5.0, 6.5, 7.5))
+                    off = side * (back + d / 2)
+                    s = t + (rnd.uniform(-2.0, 2.0) if village else 0.0)
+                    cx, cz = a[0] + ux * s + nx * off, a[1] + uz * s + nz * off
+                    if add(cx, cz, ux, uz, w, d, h, 0, 2.0) and village and rnd.random() < 0.25:
+                        # A garage or summer kitchen at the back of the yard.
+                        off2 = off + side * (d / 2 + rnd.uniform(5.0, 9.0))
+                        s2 = s + rnd.uniform(-3.0, 3.0)
+                        add(a[0] + ux * s2 + nx * off2, a[1] + uz * s2 + nz * off2, ux, uz,
+                            rnd.uniform(4.0, 6.5), rnd.uniform(3.5, 5.5), 2.8, 5, 1.0)
+                t += rnd.uniform(18.0, 25.0) if village else rnd.uniform(15.0, 19.0)
     return out
 
 
@@ -354,7 +419,7 @@ def area(ring):
     return 0.5 * sum(ring[i][0] * ring[i - 1][1] - ring[i - 1][0] * ring[i][1] for i in range(len(ring)))
 
 
-def height(t, kind, cx, cz, ring):
+def height(t, kind, cx, cz, ring, villages):
     h = t.get("height", "").replace("m", "").strip()
     try:
         return max(2.5, float(h))
@@ -366,11 +431,17 @@ def height(t, kind, cx, cz, ring):
         return levels * 3.1 + 1.2 + (2.0 if t.get("roof:shape") not in (None, "flat") else 0.0)
     except ValueError:
         pass
-    cxz = proj(*CENTRE)
-    d = math.hypot(cx - cxz[0], cz - cxz[1])
     footprint = abs(area(ring))
     if kind in ("garage", "garages", "shed", "roof", "carport", "kiosk"):
         return 3.0
+    # Untagged village houses: one or two storeys, picked by where they stand.
+    if is_village(cx, cz, villages) and (kind in ("house", "detached", "semidetached_house", "bungalow", "terrace", "residential")
+                                         or (kind == "yes" and footprint < 350)):
+        if footprint < 45:
+            return 2.8
+        return (3.4, 3.6, 5.9, 6.2)[int(abs(cx * 7.3 + cz * 13.1)) % 4]
+    cxz = proj(*CENTRE)
+    d = math.hypot(cx - cxz[0], cz - cxz[1])
     if kind in ("house", "detached", "semidetached_house", "bungalow", "terrace"):
         return 5.0 if footprint < 140 else 6.8
     if kind in ("church", "cathedral"):
