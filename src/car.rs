@@ -347,16 +347,18 @@ mod tests {
 
     /// One straight, very wide asphalt road running east from the origin, nothing else.
     fn test_track() -> Map {
-        let mut b = b"GTIMAP1\0".to_vec();
+        let mut b = b"GTIMAP2\0".to_vec();
         b.extend(1u32.to_le_bytes());
         b.push(1); // primary
         b.extend(600f32.to_le_bytes());
-        b.extend([0, 0, 0, 0]); // dirt, bridge, oneway, empty name
+        // One-way, so the loader keeps the full test width.
+        b.extend([0, 0, 1, 0]); // dirt, bridge, oneway, empty name
         b.extend(2u32.to_le_bytes());
         for v in [-500f32, 0.0, 9000.0, 0.0] {
             b.extend(v.to_le_bytes());
         }
-        for _ in 0..7 {
+        // Buildings, water, rivers, land, trees, signals, places, traffic calming: none.
+        for _ in 0..8 {
             b.extend(0u32.to_le_bytes());
         }
         Map::load(&b)

@@ -1200,7 +1200,7 @@ mod tests {
 
     /// A map holding one 10 m cube, from x 10 to 20 and z -5 to 5, `height` tall.
     fn one_building(height: f32) -> Map {
-        let mut b = b"GTIMAP1\0".to_vec();
+        let mut b = b"GTIMAP2\0".to_vec();
         b.extend(0u32.to_le_bytes());
         b.extend(1u32.to_le_bytes());
         b.extend(height.to_le_bytes());
@@ -1209,7 +1209,8 @@ mod tests {
         for v in [10f32, -5.0, 20.0, -5.0, 20.0, 5.0, 10.0, 5.0] {
             b.extend(v.to_le_bytes());
         }
-        for _ in 0..6 {
+        // Water, rivers, land, trees, signals, places, traffic calming: none.
+        for _ in 0..7 {
             b.extend(0u32.to_le_bytes());
         }
         Map::load(&b)
