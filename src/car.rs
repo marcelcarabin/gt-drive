@@ -20,7 +20,7 @@ pub const REDLINE: f32 = 6600.0;
 /// Air drag, N per (m/s)². With the gearing this tops out at about 238 km/h.
 const DRAG: f32 = 0.438;
 /// Longitudinal grip of the driven wheels over `mu`: sets the launch, so 0-100 km/h.
-const TRACTION: f32 = 0.96;
+const TRACTION: f32 = 1.08;
 /// Lateral grip over `mu`. The front has less than the rear: mild understeer at the limit.
 const GRIP_FRONT: f32 = 0.98;
 const GRIP_REAR: f32 = 1.10;
@@ -402,7 +402,7 @@ mod tests {
             t += DT;
         }
         println!("0-100 km/h: {t:.2} s in gear {}", car.gear);
-        assert!((6.6..=7.2).contains(&t), "0-100 took {t:.2} s");
+        assert!((6.2..=7.2).contains(&t), "0-100 took {t:.2} s");
     }
 
     #[test]
