@@ -54,6 +54,10 @@ pub enum BuildingKind {
     Shed,
 }
 
+/// Boxes kept clear of generated houses: the Lidl parking lot up to Drumul Boilor.
+/// Removing these also drops the plain OSM shop box so the detailed model stands alone.
+const CLEAR_ZONES: [(Vec2, Vec2); 1] = [(Vec2::new(3752.0, 1822.0), Vec2::new(3820.0, 1905.0))];
+
 pub struct Building {
     pub height: f32,
     pub kind: BuildingKind,
@@ -257,6 +261,12 @@ impl Map {
             }
         }
 
+        // Keep the shops' forecourts clear of generated houses baked into the map.
+        let mut buildings = buildings;
+        buildings.retain(|b| {
+            let c = (b.min + b.max) * 0.5;
+            !CLEAR_ZONES.iter().any(|&(lo, hi)| c.cmpge(lo).all() && c.cmple(hi).all())
+        });
         let mut building_grid = Grid::default();
         for (i, b) in buildings.iter().enumerate() {
             building_grid.insert_box(i as u32, b.min, b.max);

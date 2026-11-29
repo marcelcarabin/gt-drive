@@ -115,7 +115,13 @@ impl Car {
     }
 
     pub fn place(&mut self, pos: Vec2, heading: f32) {
-        *self = Car { automatic: self.automatic, ..Car::new(pos, heading) };
+        let (engine_on, automatic) = (self.engine_on, self.automatic);
+        *self = Car { automatic, ..Car::new(pos, heading) };
+        // Keep the engine as it was: a jump shouldn't stall a running car.
+        if engine_on {
+            self.engine_on = true;
+            self.rpm = IDLE;
+        }
     }
 
     pub fn step(&mut self, dt: f32, c: Controls, map: &Map) {
