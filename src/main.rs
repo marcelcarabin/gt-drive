@@ -18,6 +18,7 @@ use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::render::view::ColorGrading;
 use bevy::window::{MonitorSelection, WindowMode, WindowResolution};
@@ -263,6 +264,13 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
             p.spawn((Area, Text::new(""), tf(19.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.75)), shadow));
         });
     commands.spawn((Help, Text::new(HELP), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.92)), Node { position_type: PositionType::Absolute, bottom: Val::Px(24.0), left: Val::Px(24.0), padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)), border_radius: BorderRadius::all(Val::Px(8.0)), ..default() }, BackgroundColor(PANEL)));
+    // Centred "press Enter" banner, shown only while the engine is off.
+    commands
+        .spawn((StartPrompt, Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Percent(50.0), margin: UiRect::new(Val::Px(-200.0), default(), Val::Px(-44.0), default()), width: Val::Px(400.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), padding: UiRect::axes(Val::Px(22.0), Val::Px(16.0)), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::all(Val::Px(12.0)), ..default() }, BackgroundColor(PANEL), BorderColor::all(GTI_RED)))
+        .with_children(|p| {
+            p.spawn((Text::new("Press ENTER to start the engine"), tf(26.0), TextColor(Color::WHITE), shadow));
+            p.spawn((Text::new("then W to drive"), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.7)), shadow));
+        });
 
     // Minimap: a window onto the big map picture, north up.
     let arrow = images.add(arrow_image());
@@ -395,6 +403,8 @@ fn dial(commands: &mut Commands, tf: &impl Fn(f32) -> TextFont, shadow: TextShad
         });
 }
 
+#[derive(Component)]
+struct StartPrompt;
 #[derive(Component)]
 struct Speed;
 #[derive(Component)]
@@ -849,8 +859,9 @@ fn hud(
     mut street: Query<&mut Text, (With<Street>, Without<Speed>, Without<Gear>, Without<Area>)>,
     mut area: Query<&mut Text, (With<Area>, Without<Speed>, Without<Gear>, Without<Street>)>,
     mut ticks: Query<(&RpmTick, &mut BackgroundColor)>,
-    mut panel: Query<&mut Visibility, (With<StreetPanel>, Without<Help>)>,
-    mut help: Query<&mut Visibility, With<Help>>,
+    mut panel: Query<&mut Visibility, (With<StreetPanel>, Without<Help>, Without<StartPrompt>)>,
+    mut help: Query<&mut Visibility, (With<Help>, Without<StartPrompt>)>,
+    mut start_prompt: Query<&mut Visibility, With<StartPrompt>>,
 ) {
     let Ok(car) = cars.single() else { return };
     let kmh = (car.speed().abs() * 3.6).round();
@@ -910,6 +921,9 @@ fn hud(
     }
     if let Ok(mut v) = help.single_mut() {
         *v = if ui.show_help { Visibility::Inherited } else { Visibility::Hidden };
+    }
+    if let Ok(mut v) = start_prompt.single_mut() {
+        *v = if !car.engine_on && !ui.show_map { Visibility::Inherited } else { Visibility::Hidden };
     }
 }
 
