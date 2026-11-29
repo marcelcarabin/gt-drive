@@ -317,6 +317,16 @@ impl Map {
     }
 
     /// Buildings whose boxes touch the cell of `p`.
+    /// Adds something solid that is not a mapped building (a fence, a parked car) so the car
+    /// collides with it and the camera keeps out of it. Call after world::build has drawn the
+    /// mapped buildings, or the obstacle would be drawn as a house.
+    pub fn add_obstacle(&mut self, ring: Vec<Vec2>, height: f32) {
+        let (min, max) = bounds(&ring);
+        let id = self.buildings.len() as u32;
+        self.building_grid.insert_box(id, min, max);
+        self.buildings.push(Building { height, kind: BuildingKind::Other, ring, min, max });
+    }
+
     pub fn buildings_near(&self, p: Vec2) -> impl Iterator<Item = &Building> {
         self.building_grid.near(p).iter().map(|&i| &self.buildings[i as usize])
     }

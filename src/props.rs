@@ -2339,9 +2339,10 @@ fn verge_parking(site: &Site, tiles: &mut Tiles, cars: &mut CarPark) {
 
 // ---------------------------------------------------------------- build
 
-pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+pub fn build(mut commands: Commands, mut map: ResMut<crate::MapRes>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     let started = std::time::Instant::now();
-    let map = &map.0;
+    let mut map_res = map;
+    let map = &map_res.0;
     let home = crate::proj(HOME_PLOT_LATLON.0, HOME_PLOT_LATLON.1);
     let drives = house_drives(map);
     let mut paths = Capsules::default();
@@ -2445,6 +2446,13 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         cars.cars.len(),
         started.elapsed()
     );
+    // Parked cars are solid.
+    let map = &mut map_res.0;
+    for c in &cars.cars {
+        let (f, r) = (Vec2::from_angle(c.heading), Vec2::from_angle(c.heading).perp());
+        let ring = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].iter().map(|&(a, b)| c.pos + f * c.half.x * a + r * c.half.y * b).collect();
+        map.add_obstacle(ring, 1.5);
+    }
     commands.insert_resource(ParkedCars(cars.cars));
 }
 // ---------------------------------------------------------------- pictures
