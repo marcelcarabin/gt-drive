@@ -38,7 +38,7 @@ pub struct Road {
     pub oneway: bool,
     pub name: String,
     pub pts: Vec<Vec2>,
-    /// Does the road run through a village (see `Map::is_village`)? Village streets are narrower.
+    /// A village street (see `Map::is_village`): all of them, on this map.
     pub village: bool,
 }
 
@@ -50,6 +50,8 @@ pub enum BuildingKind {
     Church,
     Commercial,
     Other,
+    /// A garage, shed or summer kitchen in a yard.
+    Shed,
 }
 
 pub struct Building {
@@ -113,7 +115,6 @@ pub struct Map {
     pub signals: Vec<Vec2>,
     pub places: Vec<Place>,
     pub bumps: Vec<Bump>,
-    villages: Vec<Vec2>,
     pub min: Vec2,
     pub max: Vec2,
     building_grid: Grid,
@@ -122,20 +123,6 @@ pub struct Map {
 }
 
 const CELL: f32 = 48.0;
-
-/// Piața Unirii (45.7577 N, 21.2291 E) in map metres: the middle of Timișoara.
-pub const CITY_CENTRE: Vec2 = Vec2::new(-2788.0, -851.0);
-// The village rule. Keep in step with is_village() in tools/osm2map.py.
-/// Everything further than this from the centre is countryside.
-const VILLAGE_BEYOND: f32 = 4900.0;
-/// Closer in, only land this near a village's own place node counts, and never inside `CITY_ONLY`.
-const VILLAGE_REACH: f32 = 1800.0;
-const CITY_ONLY: f32 = 3800.0;
-
-fn village_rule(p: Vec2, villages: &[Vec2]) -> bool {
-    let d = p.distance(CITY_CENTRE);
-    d > VILLAGE_BEYOND || (d > CITY_ONLY && villages.iter().any(|v| v.distance(p) < VILLAGE_REACH))
-}
 
 /// The widest a village street of this kind gets, in metres.
 fn village_width(kind: RoadKind) -> f32 {
@@ -225,7 +212,7 @@ impl Map {
                 let oneway = r.u8() != 0;
                 let name = r.s();
                 let pts = r.pts();
-                Road { kind, width, dirt, bridge, oneway, name, pts, village: false }
+                Road { kind, width, dirt, bridge, oneway, name, pts, village: true }
             })
             .collect::<Vec<_>>();
         let buildings = (0..r.u32())
@@ -237,6 +224,7 @@ impl Map {
                     2 => BuildingKind::Industrial,
                     3 => BuildingKind::Church,
                     4 => BuildingKind::Commercial,
+                    6 => BuildingKind::Shed,
                     _ => BuildingKind::Other,
                 };
                 let mut ring = r.pts();
@@ -262,11 +250,9 @@ impl Map {
             .collect::<Vec<Place>>();
         let calming = (0..r.u32()).map(|_| (r.u8() == 0, Vec2::new(r.f32(), r.f32()))).collect::<Vec<_>>();
 
-        let villages = places.iter().filter(|p| p.kind == "village" || p.kind == "hamlet").map(|p| p.pos).collect::<Vec<_>>();
         for road in &mut roads {
-            road.village = !road.pts.is_empty() && village_rule(road.pts[road.pts.len() / 2], &villages);
             // One-way carriageways keep their mapped width.
-            if road.village && !road.oneway {
+            if !road.oneway {
                 road.width = road.width.min(village_width(road.kind));
             }
         }
@@ -299,15 +285,15 @@ impl Map {
                 water_grid.insert_box((i + water.len()) as u32, s[0].min(s[1]) - pad, s[0].max(s[1]) + pad);
             }
         }
-        let mut map = Map { roads, buildings, water, rivers, land, trees, signals, places, bumps: Vec::new(), villages, min, max, building_grid, road_grid, water_grid };
+        let mut map = Map { roads, buildings, water, rivers, land, trees, signals, places, bumps: Vec::new(), min, max, building_grid, road_grid, water_grid };
         map.bumps = calming.into_iter().filter_map(|(table, p)| map.bump_at(p, table)).collect();
         map
     }
 
-    /// Is `p` in a village (Moșnița, Ghiroda, Dumbrăvița, Giroc, Urseni, the countryside)
-    /// rather than in the city of Timișoara?
-    pub fn is_village(&self, p: Vec2) -> bool {
-        village_rule(p, &self.villages)
+    /// Is `p` in a village rather than in the city? The map is cropped to Moșnița Veche and
+    /// its surroundings, so everywhere is.
+    pub fn is_village(&self, _p: Vec2) -> bool {
+        true
     }
 
     /// Lays a speed hump across the paved road that passes through `p`.

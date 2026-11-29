@@ -1,6 +1,6 @@
-//! Turns the map into 3D: tiles of merged meshes for ground, water, roads, markings,
-//! buildings and trees. Built once at start-up. Village streets (see `Map::is_village`) get
-//! gravel shoulders and grass verges; city streets get pavements, kerbs and markings.
+//! Turns the map of Moșnița Veche into 3D: tiles of merged meshes for fields, water, village
+//! streets with their shoulders, verges and ditches, houses in their yards, and trees.
+//! Built once at start-up.
 
 use crate::map::*;
 use bevy::asset::RenderAssetUsages;
@@ -9,9 +9,11 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const TILE: f32 = 400.0;
+/// The pin in map metres: the same pin as in main.rs.
+const HOME: Vec2 = Vec2::new(0.0, 0.0);
 
 /// Heights of the flat layers, bottom to top, so they never fight for the same pixels.
 pub mod layer {
@@ -144,7 +146,8 @@ impl Builder {
 
     /// Like `strip`, but with edges that wander by up to `rough` metres: crumbling asphalt,
     /// gravel and dirt. The wander depends only on where the edge is, so pieces meet.
-    fn ragged(&mut self, pts: &[Vec2], w: f32, rough: f32, y: f32, col: [f32; 4]) {
+    /// `mottle` varies the brightness from place to place by up to that fraction.
+    fn ragged(&mut self, pts: &[Vec2], w: f32, rough: f32, y: f32, col: [f32; 4], mottle: f32) {
         let h = w / 2.0;
         let wander = |p: Vec2| (hf(((p.x * 2.0) as i64 as u64) << 32 ^ (p.y * 2.0) as i64 as u64) - 0.5) * 2.0 * rough;
         for s in pts.windows(2) {
@@ -157,7 +160,8 @@ impl Builder {
             for i in 0..=steps {
                 let c = s[0].lerp(s[1], i as f32 / steps as f32);
                 let (l, r) = (c + n * h, c - n * h);
-                let (a, b) = (self.up(c + n * (h + wander(l)), y, col), self.up(c - n * (h + wander(r)), y, col));
+                let tone = |p: Vec2| shade(col, 1.0 + 2.0 * mottle * (hf(((p.x * 0.4) as i64 as u64) << 32 ^ (p.y * 0.4) as i64 as u64 ^ 0x70) - 0.5));
+                let (a, b) = (self.up(c + n * (h + wander(l)), y, tone(l)), self.up(c - n * (h + wander(r)), y, tone(r)));
                 if i > 0 {
                     // The two vertices before these are shared with the last step.
                     self.idx.extend_from_slice(&[a - 2, b, a, a - 2, b - 2, b]);
@@ -249,39 +253,45 @@ enum Layer {
     /// Ploughed and planted fields, with rows.
     Field,
     Water,
-    /// Pavements and kerbs.
+    /// Paths, aprons and pavings.
     Paving,
-    /// Gravel shoulders and dirt tracks.
+    /// Gravel shoulders, driveways and dirt tracks.
     Gravel,
     /// Asphalt.
     Road,
     Mark,
-    /// Walls without windows, doors.
-    Plain,
-    /// Walls with one house window per bay and floor.
-    House,
-    /// Prefab blocks: windows and balconies.
-    Block,
-    /// Old-town facades: tall windows and cornices.
-    Old,
-    /// Office curtain walls.
+    /// Grass tufts, reeds and flowers.
+    Tuft,
+    /// Rendered walls and other solid parts of buildings.
+    Wall,
+    Brick,
+    /// Wooden or corrugated sheet walls.
+    Boards,
+    /// Window frames, doors, boards, rails and other thin trim.
+    Trim,
     Glass,
-    /// Pitched roofs.
     Roof,
+    /// Leaves.
     Tree,
+    /// Trunks.
+    Wood,
 }
 
 impl Layer {
     /// Metres per texture repeat for ground surfaces (0: textured some other way).
     fn scale(self) -> f32 {
         match self {
-            Layer::Ground => 32.0,
+            Layer::Ground => 24.0,
             Layer::Field => 12.0,
             Layer::Road => 6.0,
             Layer::Gravel => 3.0,
             Layer::Paving => 4.0,
             _ => 0.0,
         }
+    }
+
+    fn casts_shadow(self) -> bool {
+        matches!(self, Layer::Wall | Layer::Brick | Layer::Boards | Layer::Roof | Layer::Tree | Layer::Wood)
     }
 }
 
@@ -301,43 +311,45 @@ fn centroid(r: &[Vec2]) -> Vec2 {
     r.iter().copied().sum::<Vec2>() / r.len() as f32
 }
 
+// ---------------------------------------------------------------- the ground
+
 fn land_color(k: LandKind, seed: u64) -> [f32; 4] {
     let c = match k {
-        LandKind::Grass => srgb(112, 146, 70),
-        LandKind::Forest => srgb(68, 100, 50),
-        LandKind::Farmland => match seed % 6 {
-            0 => srgb(146, 118, 84),  // ploughed
-            1 => srgb(188, 170, 106), // ripe wheat
-            2 => srgb(120, 150, 70),  // young maize
-            3 => srgb(166, 150, 102), // stubble
-            4 => srgb(104, 138, 66),  // lucerne
-            _ => srgb(140, 140, 86),
-        },
-        LandKind::Residential => srgb(128, 138, 90),
-        LandKind::Industrial => srgb(146, 142, 130),
-        LandKind::Parking => srgb(96, 96, 98),
-        LandKind::Meadow => srgb(138, 152, 82),
-        LandKind::Cemetery => srgb(100, 128, 78),
-        LandKind::Pitch => srgb(94, 138, 70),
-        LandKind::Orchard => srgb(112, 140, 66),
+        LandKind::Grass => srgb(112, 148, 68),
+        LandKind::Forest => srgb(70, 100, 50),
+        LandKind::Farmland => srgb(132, 140, 84),
+        LandKind::Residential => srgb(126, 142, 84),
+        LandKind::Industrial => srgb(150, 144, 126),
+        LandKind::Parking => srgb(110, 108, 104),
+        LandKind::Meadow => srgb(134, 154, 76),
+        LandKind::Cemetery => srgb(104, 130, 78),
+        LandKind::Pitch => srgb(96, 142, 70),
+        LandKind::Orchard => srgb(114, 142, 66),
     };
-    shade(c, 0.94 + 0.12 * hf(seed ^ 3))
+    shade(c, 0.95 + 0.1 * hf(seed ^ 3))
 }
 
-/// The countryside under everything: a coarse grid whose colour drifts between greens and
-/// dry grass, so open ground is never one flat tone.
+/// The meadow under everything: a grid whose colour drifts between greens and dry grass, so
+/// open ground is never one flat tone.
 fn base_ground(lo: Vec2, hi: Vec2) -> Builder {
-    const STEP: f32 = 90.0;
-    let tones = [srgb(116, 136, 76), srgb(134, 144, 84), srgb(150, 140, 92), srgb(108, 134, 70), srgb(140, 128, 90)];
+    const STEP: f32 = 32.0;
+    let tones = [[120.0, 142.0, 76.0], [140.0, 150.0, 84.0], [158.0, 148.0, 94.0], [108.0, 136.0, 68.0], [132.0, 134.0, 82.0]];
+    let tone = |p: Vec2| {
+        // Two octaves of smooth noise pick a tone between neighbours in the list.
+        let q = (p - lo) / 2900.0;
+        let n = noise(q.x.fract(), q.y.fract(), 17, 907) * 0.7 + noise((q.x * 3.1).fract(), (q.y * 3.1).fract(), 23, 911) * 0.3;
+        let x = ((n - 0.2) / 0.6).clamp(0.0, 0.999) * (tones.len() - 1) as f32;
+        let (i, t) = (x as usize, x.fract());
+        let c: [f32; 3] = std::array::from_fn(|k| tones[i][k] + (tones[i + 1][k] - tones[i][k]) * t);
+        srgb(c[0] as u8, c[1] as u8, c[2] as u8)
+    };
     let mut b = Builder { scale: Layer::Ground.scale(), ..default() };
     let (nx, ny) = (((hi.x - lo.x) / STEP).ceil() as u32 + 1, ((hi.y - lo.y) / STEP).ceil() as u32 + 1);
     for j in 0..ny {
         for i in 0..nx {
             let p = lo + Vec2::new(i as f32, j as f32) * STEP;
-            // Broad patches (3 x 3 points share a tone) with a little grain on top.
-            let patch = hash(((i + j / 3) / 3) as u64 * 7919 + (j / 3) as u64);
-            let k = 0.93 + 0.14 * hf((i as u64) << 32 | j as u64);
-            b.up(p, layer::BASE, shade(tones[(patch % tones.len() as u64) as usize], k));
+            let k = 0.95 + 0.1 * hf((i as u64) << 32 | j as u64);
+            b.up(p, layer::BASE, shade(tone(p), k));
         }
     }
     for j in 0..ny - 1 {
@@ -349,23 +361,222 @@ fn base_ground(lo: Vec2, hi: Vec2) -> Builder {
     b
 }
 
+/// What grows on a strip of farmland.
+#[derive(Clone, Copy)]
+struct Crop {
+    colour: (u8, u8, u8),
+    /// Metres across the 8 furrows of one texture repeat: wide for maize, fine for stubble.
+    rows: f32,
+    /// Standing plants: their height (0 for none).
+    stalks: f32,
+}
+
+const CROPS: [Crop; 7] = [
+    Crop { colour: (132, 100, 72), rows: 12.0, stalks: 0.0 }, // ploughed
+    Crop { colour: (112, 84, 62), rows: 14.0, stalks: 0.0 },  // freshly turned
+    Crop { colour: (204, 178, 112), rows: 5.0, stalks: 0.0 }, // stubble
+    Crop { colour: (206, 172, 90), rows: 4.0, stalks: 0.38 }, // ripe wheat
+    Crop { colour: (110, 142, 62), rows: 6.0, stalks: 1.5 },  // maize
+    Crop { colour: (104, 148, 66), rows: 4.0, stalks: 0.0 },  // lucerne
+    Crop { colour: (150, 138, 96), rows: 8.0, stalks: 0.0 },  // harrowed
+];
+
+/// Which 12 m squares are taken by buildings, so fields and tracks keep out of the village.
+struct Taken(HashSet<(i32, i32)>);
+
+impl Taken {
+    const CELL: f32 = 12.0;
+
+    fn new(map: &Map) -> Taken {
+        let mut set = HashSet::new();
+        for b in &map.buildings {
+            let (lo, hi) = ((b.min - 22.0) / Self::CELL, (b.max + 22.0) / Self::CELL);
+            for y in lo.y.floor() as i32..=hi.y.floor() as i32 {
+                for x in lo.x.floor() as i32..=hi.x.floor() as i32 {
+                    set.insert((x, y));
+                }
+            }
+        }
+        Taken(set)
+    }
+
+    fn has(&self, p: Vec2) -> bool {
+        self.0.contains(&((p.x / Self::CELL).floor() as i32, (p.y / Self::CELL).floor() as i32))
+    }
+}
+
+/// Banat farmland is cut into long strips. Wherever the map shows nothing else, lay them out,
+/// with grass margins between, standing wheat and maize, and a tree or bush line here and there.
+/// Mapped farmland polygons get the same treatment. Returns the trees of the hedge lines.
+fn countryside(tiles: &mut Tiles, map: &Map, taken: &Taken) -> Vec<Planting> {
+    let mut hedges = Vec::new();
+    let lands: Vec<(Vec2, Vec2, &Land)> = map
+        .land
+        .iter()
+        .filter(|l| l.kind != LandKind::Farmland)
+        .map(|l| {
+            let (lo, hi) = l.ring.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |m, p| (m.0.min(*p), m.1.max(*p)));
+            (lo, hi, l)
+        })
+        .collect();
+    let free = |p: Vec2| {
+        !taken.has(p) && !map.in_water(p) && !lands.iter().any(|(lo, hi, l)| p.cmpge(*lo).all() && p.cmple(*hi).all() && point_in_polygon(p, &l.ring))
+    };
+    // The strips run with the lie of the village streets, roughly east-north-east.
+    let u = Vec2::new(0.92, -0.39).normalize();
+    let v = u.perp();
+    let corners = [map.min, Vec2::new(map.max.x, map.min.y), map.max, Vec2::new(map.min.x, map.max.y)];
+    let span = |axis: Vec2| corners.iter().fold((f32::MAX, f32::MIN), |m, p| (m.0.min(p.dot(axis)), m.1.max(p.dot(axis))));
+    let ((u0, u1), (v0, v1)) = (span(u), span(v));
+    const PIECE: f32 = 24.0;
+    let mut y = v0;
+    let mut strip = 0u64;
+    while y < v1 {
+        strip += 1;
+        let width = 22.0 + 46.0 * hf(strip * 13);
+        // Each strip is divided into fields a few hundred metres long.
+        let mut x = u0 - 300.0 * hf(strip * 29);
+        let mut plot = 0u64;
+        while x < u1 {
+            plot += 1;
+            let seed = hash(strip << 20 | plot);
+            let length = 150.0 + 330.0 * hf(seed);
+            let kind = (seed % 11) as usize;
+            if kind < CROPS.len() {
+                let crop = CROPS[kind];
+                let colour = shade(srgb(crop.colour.0, crop.colour.1, crop.colour.2), 0.92 + 0.16 * hf(seed ^ 9));
+                let mut s = x + 2.0;
+                while s < x + length - 2.0 {
+                    let e = (s + PIECE).min(x + length - 2.0);
+                    let at = |a: f32, b: f32| u * a + v * b;
+                    let (a, b) = (y + 1.3, y + width - 1.3);
+                    let rows = (width / 8.0).ceil() as i32;
+                    let open = (0..=rows).all(|j| {
+                        let across = a + (b - a) * j as f32 / rows as f32;
+                        [s, (s + e) / 2.0, e].iter().all(|&along| {
+                            let p = at(along, across);
+                            p.cmpge(map.min).all() && p.cmple(map.max).all() && free(p)
+                        })
+                    });
+                    if open {
+                        let q = [at(s, a), at(e, a), at(e, b), at(s, b)];
+                        let mid = at((s + e) / 2.0, (a + b) / 2.0);
+                        let rows_m = crop.rows;
+                        tiles.at(mid, Layer::Field).flat_uv(&q, -0.025, colour, |p| [p.dot(u) / rows_m, p.dot(v) / rows_m]);
+                        if kind == 2 && hf(seed ^ s.to_bits() as u64 ^ 0xBA1E) < 0.4 && map.nearest_road(mid, 90.0).is_some() {
+                            let a = mid + u * (hf(s.to_bits() as u64) - 0.5) * 12.0;
+                            if map.road_at(a).is_none() {
+                                bale(tiles, a, u);
+                            }
+                        }
+                        if crop.stalks > 0.0 {
+                            stalks(tiles, map, &q, u, colour, crop.stalks, hash(seed ^ s.to_bits() as u64));
+                        }
+                    }
+                    s = e;
+                }
+            }
+            x += length;
+        }
+        // A line of trees or bushes along some field boundaries.
+        if hf(strip * 71) < 0.16 {
+            let mut s = u0;
+            while s < u1 {
+                let p = u * s + v * y;
+                let seed = hash(strip << 32 ^ s.to_bits() as u64);
+                if hf(seed) < 0.6 && p.cmpge(map.min).all() && p.cmple(map.max).all() && free(p) && map.road_at(p).is_none() {
+                    hedges.push(Planting { at: p, kind: if hf(seed ^ 3) < 0.55 { Plant::Bush } else { Plant::Round } });
+                }
+                s += 4.0 + 9.0 * hf(seed ^ 7);
+            }
+        }
+        y += width;
+    }
+    hedges
+}
+
+/// A round straw bale lying on its side.
+fn bale(tiles: &mut Tiles, p: Vec2, axis: Vec2) {
+    let b = tiles.at(p, Layer::Boards);
+    let (r, half, sides) = (0.7, 0.62, 10);
+    let side = axis.perp();
+    let straw = srgb(214, 184, 112);
+    let rim = |i: i32, end: f32| {
+        let a = i as f32 / sides as f32 * std::f32::consts::TAU;
+        let q = p + side * a.cos() * r + axis * end * half;
+        v3(q, r + a.sin() * r - 0.05)
+    };
+    for i in 0..sides {
+        let a = (i as f32 + 0.5) / sides as f32 * std::f32::consts::TAU;
+        let n = v3(side * a.cos(), a.sin());
+        b.quad(rim(i, -1.0), rim(i + 1, -1.0), rim(i + 1, 1.0), rim(i, 1.0), n, shade(straw, 0.9 + 0.1 * a.sin()), [[0.0, i as f32 / 5.0], [0.0, (i + 1) as f32 / 5.0], [1.0, (i + 1) as f32 / 5.0], [1.0, i as f32 / 5.0]]);
+        for end in [-1.0f32, 1.0] {
+            let centre = v3(p + axis * end * half, r - 0.05);
+            face3(b, [rim(i, end), rim(i + 1, end), centre], shade(straw, 0.78), [[0.02, 0.02]; 3], v3(axis * end, 0.0));
+        }
+    }
+}
+
+/// Three-sided clumps standing on a field: ears of wheat or maize plants, near enough to
+/// roads to be seen.
+fn stalks(tiles: &mut Tiles, map: &Map, q: &[Vec2; 4], u: Vec2, colour: [f32; 4], height: f32, seed: u64) {
+    let mid = (q[0] + q[2]) / 2.0;
+    let near = [q[0], q[1], q[2], q[3], mid].iter().any(|p| map.nearest_road(*p, 34.0).is_some() || near_track(map, *p));
+    if !near {
+        return;
+    }
+    let maize = height > 1.0;
+    let (step_u, step_v) = if maize { (1.4, 1.8) } else { (1.8, 1.8) };
+    let across = q[3] - q[0];
+    let along = q[1] - q[0];
+    let (na, nv) = ((along.length() / step_u) as i32, (across.length() / step_v) as i32);
+    let b = tiles.at(mid, Layer::Tuft);
+    let mut k = seed;
+    for j in 0..nv {
+        for i in 0..na {
+            k = k.wrapping_add(0x9E37_79B9);
+            let p = q[0] + u * ((i as f32 + 0.5 + (hf(k) - 0.5) * 0.5) * step_u) + across.normalize_or_zero() * ((j as f32 + 0.5) * step_v);
+            if map.road_at(p).is_some() {
+                continue;
+            }
+            let h = height * (0.75 + 0.5 * hf(k ^ 5));
+            let c = shade(colour, 0.9 + 0.35 * hf(k ^ 11));
+            clump(b, p, h, if maize { 0.45 } else { 0.55 }, c, k);
+        }
+    }
+}
+
+fn near_track(map: &Map, p: Vec2) -> bool {
+    [Vec2::ZERO, Vec2::new(30.0, 0.0), Vec2::new(-30.0, 0.0), Vec2::new(0.0, 30.0), Vec2::new(0.0, -30.0)].iter().any(|o| map.road_at(p + *o).is_some())
+}
+
+/// A tuft of three blades (or leaves) fanning out from one point.
+fn clump(b: &mut Builder, p: Vec2, h: f32, spread: f32, c: [f32; 4], seed: u64) {
+    let turn = hf(seed ^ 21) * std::f32::consts::TAU;
+    for k in 0..3 {
+        let a = turn + k as f32 * 2.1;
+        let d = Vec2::from_angle(a);
+        let lean = d * spread * (0.25 + 0.3 * hf(seed ^ (k as u64 * 7 + 1)));
+        let w = d.perp() * (spread * 0.22).min(0.16);
+        let tip = v3(p + lean, h * (0.7 + 0.3 * hf(seed ^ (k as u64 + 40))));
+        let q = [v3(p - w, 0.05), v3(p + w, 0.05), tip];
+        // Lit like the ground, so blades don't flash dark and light as they turn.
+        let i = [b.v(q[0], Vec3::Y, shade(c, 0.82), [0.0; 2]), b.v(q[1], Vec3::Y, shade(c, 0.82), [0.0; 2]), b.v(q[2], Vec3::Y, shade(c, 1.18), [0.0; 2])];
+        b.idx.extend_from_slice(&[i[0], i[2], i[1]]);
+    }
+}
+
+// ---------------------------------------------------------------- roads
+
 fn road_color(r: &Road) -> [f32; 4] {
     if r.dirt {
-        return srgb(142, 120, 90);
-    }
-    if r.village && matches!(r.kind, RoadKind::Primary | RoadKind::Secondary | RoadKind::Tertiary | RoadKind::Residential) {
-        // Sun-bleached village asphalt, no two streets quite alike.
-        return shade(srgb(114, 113, 112), 0.92 + 0.14 * hf(r.pts.len() as u64 ^ r.pts.first().map_or(0, |p| p.x.to_bits() as u64)));
+        return srgb(150, 124, 92);
     }
     match r.kind {
-        RoadKind::Motorway => srgb(104, 104, 108),
-        RoadKind::Primary | RoadKind::Secondary => srgb(110, 110, 114),
-        RoadKind::Tertiary | RoadKind::Residential => srgb(118, 118, 120),
-        RoadKind::Service => srgb(126, 126, 126),
-        RoadKind::Track => srgb(128, 108, 80),
-        RoadKind::Path => srgb(158, 150, 132),
-        RoadKind::Rail => srgb(104, 98, 92),
-        RoadKind::Tram => srgb(120, 120, 122),
+        RoadKind::Path => srgb(166, 158, 142),
+        RoadKind::Rail => srgb(112, 102, 92),
+        // Sun-bleached village asphalt, no two streets quite alike.
+        _ => shade(srgb(112, 111, 111), 0.9 + 0.17 * hf(r.pts.len() as u64 ^ r.pts.first().map_or(0, |p| p.x.to_bits() as u64))),
     }
 }
 
@@ -385,161 +596,703 @@ fn road_y(r: &Road) -> f32 {
         }
 }
 
-/// How one building looks.
-struct Look {
-    facade: Layer,
-    wall: [f32; 4],
-    roof: [f32; 4],
-    /// Metres per window bay along a wall, and per floor.
-    bay: f32,
-    floor: f32,
-    pitched: bool,
-    door: bool,
+/// Is there a road other than `own` within `margin` of its edge at `p`?
+fn crossed(map: &Map, own: &Road, p: Vec2, margin: f32) -> bool {
+    let near = |q: Vec2| map.road_at(q).is_some_and(|r| !std::ptr::eq(r, own) && dist_to_line(q, &own.pts) > 0.3);
+    near(p) || [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y].iter().any(|d| near(p + *d * margin))
 }
+
+/// Points every `step` metres along a polyline, with the direction there.
+fn along_line(pts: &[Vec2], step: f32, mut f: impl FnMut(Vec2, Vec2, u64)) {
+    let mut t = step * 0.5;
+    let mut n = 0;
+    for s in pts.windows(2) {
+        let len = s[0].distance(s[1]);
+        let d = (s[1] - s[0]).normalize_or_zero();
+        while t < len {
+            n += 1;
+            f(s[0] + d * t, d, hash((s[0].x.to_bits() as u64) << 24 ^ s[0].y.to_bits() as u64 ^ n));
+            t += step;
+        }
+        t -= len;
+    }
+}
+
+/// One stretch of road. Village streets: grass verge, gravel shoulder, narrow asphalt with
+/// crumbling, patched surface and mostly no paint. Farm tracks: two ruts and a grassy crown.
+fn street(tiles: &mut Tiles, c: Vec2, r: &Road, piece: &[Vec2]) {
+    use RoadKind::*;
+    let col = road_color(r);
+    let y = road_y(r);
+    let verge = srgb(112, 144, 64);
+    match r.kind {
+        Rail => {
+            tiles.at(c, Layer::Gravel).ragged(piece, r.width + 0.8, 0.2, y, col, 0.1);
+            let m = tiles.at(c, Layer::Mark);
+            for off in [-0.72, 0.72] {
+                m.dashes(piece, off, 0.09, 1000.0, 1000.0, y + 0.07, srgb(150, 140, 132));
+            }
+            along_line(piece, 0.7, |p, d, _| m.patch([p - d.perp() * 1.25 - d * 0.12, p + d.perp() * 1.25 - d * 0.12, p + d.perp() * 1.25 + d * 0.12, p - d.perp() * 1.25 + d * 0.12], y + 0.03, srgb(94, 74, 58)));
+            return;
+        }
+        Tram => return,
+        Path => {
+            tiles.at(c, Layer::Paving).strip(piece, r.width.min(2.2), y, col);
+            return;
+        }
+        _ => {}
+    }
+    if r.dirt {
+        if !r.bridge {
+            tiles.at(c, Layer::Ground).ragged(piece, r.width + 2.2, 0.35, layer::ROAD - 0.045, verge, 0.13);
+        }
+        tiles.at(c, Layer::Gravel).ragged(piece, r.width, 0.3, y, col, 0.07);
+        if r.kind == Track {
+            tiles.at(c, Layer::Ground).ragged(piece, 0.75, 0.3, y + 0.004, srgb(122, 138, 70), 0.14);
+        }
+        return;
+    }
+    let paved_street = matches!(r.kind, Motorway | Primary | Secondary | Tertiary | Residential);
+    if paved_street && !r.bridge {
+        tiles.at(c, Layer::Ground).ragged(piece, r.width + 5.2, 0.45, layer::ROAD - 0.045, verge, 0.13);
+    }
+    if !r.bridge {
+        let shoulder = if paved_street { 2.0 } else { 1.0 };
+        tiles.at(c, Layer::Gravel).ragged(piece, r.width + shoulder, 0.27, layer::ROAD - 0.025, srgb(176, 164, 142), 0.08);
+    }
+    tiles.at(c, Layer::Road).ragged(piece, r.width, 0.13, y, col, 0.025);
+    // Mended patches, darker or paler than the rest.
+    let road = tiles.at(c, Layer::Road);
+    along_line(piece, 17.0, |p, d, seed| {
+        if hf(seed) < 0.5 {
+            let (long, wide) = (0.5 + 2.2 * hf(seed ^ 1), 0.35 + 0.9 * hf(seed ^ 2));
+            let m = p + d.perp() * (hf(seed ^ 3) - 0.5) * (r.width - wide - 0.4);
+            let tone = shade(col, if hf(seed ^ 4) < 0.7 { 0.74 } else { 1.18 });
+            road.patch([m - d * long / 2.0 - d.perp() * wide / 2.0, m + d * long / 2.0 - d.perp() * wide * 0.4, m + d * long * 0.45 + d.perp() * wide / 2.0, m - d * long / 2.0 + d.perp() * wide * 0.42], y + 0.002, tone);
+        }
+    });
+    let m = tiles.at(c, Layer::Mark);
+    match r.kind {
+        Motorway => {
+            for off in [-r.width / 2.0 + 0.4, r.width / 2.0 - 0.4] {
+                m.dashes(piece, off, 0.15, 1000.0, 1000.0, layer::MARK, srgb(222, 222, 216));
+            }
+            m.dashes(piece, 0.0, 0.15, 4.0, 12.0, layer::MARK, srgb(222, 222, 216));
+        }
+        Primary => m.dashes(piece, 0.0, 0.13, 3.0, 9.0, layer::MARK, srgb(206, 206, 200)),
+        // No centre line on village streets; Strada Mare and its like have none either.
+        _ => {}
+    }
+}
+
+/// Grass tufts and the odd flower along verges, and the drainage ditches beside Strada Mare
+/// and the other county roads, interrupted where streets join.
+fn roadside(tiles: &mut Tiles, map: &Map, r: &Road) {
+    use RoadKind::*;
+    if r.bridge || matches!(r.kind, Rail | Tram | Path | Motorway) {
+        return;
+    }
+    let paved_street = !r.dirt && matches!(r.kind, Primary | Secondary | Tertiary | Residential);
+    let ditched = !r.dirt && matches!(r.kind, Secondary | Tertiary) || r.name == "Strada Mare";
+    let half = r.width / 2.0;
+    let (inner, outer) = if paved_street { (half + 1.15, half + 3.0) } else { (half + 0.5, half + 1.5) };
+    along_line(&r.pts, 1.8, |p, d, seed| {
+        for side in [-1.0f32, 1.0] {
+            let s = seed ^ if side > 0.0 { 0x5555 } else { 0 };
+            if hf(s) < 0.3 {
+                continue;
+            }
+            let q = p + d.perp() * side * (inner + (outer - inner) * hf(s ^ 1)) + d * (hf(s ^ 2) - 0.5);
+            if map.road_at(q).is_some() || map.buildings_near(q).any(|b| point_in_polygon(q, &b.ring)) {
+                continue;
+            }
+            let b = tiles.at(q, Layer::Tuft);
+            let tall = hf(s ^ 3);
+            let green = [srgb(112, 142, 60), srgb(132, 150, 68), srgb(162, 152, 88), srgb(96, 130, 54)][(s >> 9) as usize % 4];
+            clump(b, q, 0.12 + 0.24 * tall * tall, 0.3, green, s);
+            if hf(s ^ 4) < 0.05 {
+                // Daisies, dandelions, chicory.
+                let petal = [srgb(240, 238, 226), srgb(238, 204, 60), srgb(140, 150, 220)][(s >> 17) as usize % 3];
+                for k in 0..3 {
+                    let f = q + Vec2::from_angle(k as f32 * 2.3) * (0.12 + 0.2 * hf(s ^ (60 + k)));
+                    b.tri([f + Vec2::new(-0.05, -0.03), f + Vec2::new(0.05, -0.03), f + Vec2::new(0.0, 0.06)], 0.19 + 0.05 * hf(s ^ k), petal);
+                }
+            }
+        }
+    });
+    if !ditched {
+        return;
+    }
+    along_line(&r.pts, 2.0, |p, d, seed| {
+        for side in [-1.0f32, 1.0] {
+            let off = d.perp() * side * (half + 2.35);
+            let m = p + off;
+            if crossed(map, r, m, 1.6) || map.buildings_near(m).any(|b| point_in_polygon(m, &b.ring)) {
+                continue;
+            }
+            let quad = |a: f32, b: f32| {
+                let (oa, ob) = (d.perp() * side * (half + a), d.perp() * side * (half + b));
+                [p - d * 1.06 + oa, p + d * 1.06 + oa, p + d * 1.06 + ob, p - d * 1.06 + ob]
+            };
+            // Banks, then the damp bottom, painted just under the shoulder.
+            let g = tiles.at(m, Layer::Ground);
+            g.patch(quad(1.65, 2.0), layer::ROAD - 0.036, srgb(104, 118, 56));
+            g.patch(quad(2.0, 2.75), layer::ROAD - 0.035, srgb(60, 66, 36));
+            g.patch(quad(2.75, 3.05), layer::ROAD - 0.036, srgb(132, 140, 74));
+            let wet = tiles.at(m, Layer::Gravel);
+            wet.patch(quad(2.2, 2.55), layer::ROAD - 0.033, srgb(70, 60, 42));
+            // Reeds in clumps.
+            let b = tiles.at(m, Layer::Tuft);
+            for k in 0..3 {
+                let s = seed ^ (k * 131 + if side > 0.0 { 7 } else { 0 });
+                if hf(s) < 0.38 {
+                    let q = p + d * (hf(s ^ 1) * 2.0 - 1.0) + d.perp() * side * (half + 2.0 + 0.8 * hf(s ^ 2));
+                    clump(b, q, 0.22 + 0.26 * hf(s ^ 3), 0.32, if hf(s ^ 4) < 0.5 { srgb(120, 134, 62) } else { srgb(176, 158, 100) }, s);
+                }
+            }
+        }
+    });
+}
+
+/// Is the straight way from `a` to `b` clear of buildings?
+fn clear_way(map: &Map, a: Vec2, b: Vec2) -> bool {
+    let n = (a.distance(b) / 1.5).ceil().max(1.0) as i32;
+    (1..=n).all(|i| {
+        let p = a.lerp(b, i as f32 / n as f32);
+        !map.buildings_near(p).any(|bl| point_in_polygon(p, &bl.ring))
+    })
+}
+
+/// Paths from front doors and driveways from garages out to the street.
+fn driveway(tiles: &mut Tiles, map: &Map, d: &Doorway, seed: u64) {
+    let Some((near, _, road)) = map.nearest_road(d.at + d.out * 4.0, 26.0) else { return };
+    let to = near - d.at;
+    let dist = to.length();
+    if to.normalize_or_zero().dot(d.out) < 0.55 || dist > 24.0 {
+        return;
+    }
+    let ahead = to.dot(d.out);
+    // Straight out of the door, then to the edge of the asphalt.
+    let end = d.at + d.out * (ahead - road.width / 2.0 + 0.1).max(0.0) + (to - d.out * ahead) * (1.0 - road.width / 2.0 / ahead.max(0.1)).clamp(0.0, 1.0);
+    if end.distance(d.at) < 0.8 || !clear_way(map, d.at + d.out * 0.3, end) {
+        return;
+    }
+    let garage = d.width > 2.0;
+    let paved = hf(seed) < if garage { 0.35 } else { 0.75 };
+    let (layer_to, col) = if paved {
+        (Layer::Paving, [srgb(180, 172, 158), srgb(166, 120, 98), srgb(150, 148, 144)][(seed >> 8) as usize % 3])
+    } else {
+        (Layer::Gravel, srgb(170, 156, 130))
+    };
+    // Above the shoulder and ditch (a culvert), below the asphalt.
+    tiles.at(d.at, layer_to).strip(&[d.at, end], d.width, layer::ROAD - 0.019 + 0.002 * hf(seed ^ 3), col);
+}
+
+/// The point of the main street nearest the home pin.
+fn home_drive_end(map: &Map) -> Option<Vec2> {
+    let street = map.roads.iter().filter(|r| r.name == "Strada Mare" && r.kind.drivable()).flat_map(|r| r.pts.windows(2).map(|s| closest_on_segment(HOME, s[0], s[1])));
+    street.min_by(|a, b| a.distance(HOME).total_cmp(&b.distance(HOME)))
+}
+
+/// The gravel drive from the main street up to the home pin, where the car starts.
+fn home_drive(tiles: &mut Tiles, map: &Map) {
+    let pin = HOME;
+    let Some(end) = home_drive_end(map) else { return };
+    let back = (pin - end).normalize_or_zero();
+    // A little past the pin, so the whole car stands on gravel.
+    tiles.at(pin, Layer::Gravel).ragged(&[end, pin + back * 3.5], 3.4, 0.25, layer::ROAD - 0.018, srgb(178, 166, 142), 0.08);
+}
+
+/// A narrow apron of slabs or gravel round a house, and often a vegetable patch behind it.
+fn yard(tiles: &mut Tiles, map: &Map, bl: &Building, seed: u64) {
+    let c = centroid(&bl.ring);
+    if hf(seed) < 0.55 {
+        if let Some(ring) = offset_ring(&bl.ring, -(0.7 + 0.8 * hf(seed ^ 1))) {
+            let (l, col) = if hf(seed ^ 2) < 0.6 { (Layer::Paving, srgb(176, 168, 154)) } else { (Layer::Gravel, srgb(168, 154, 128)) };
+            tiles.at(c, l).flat(&ring, 0.068 + 0.004 * hf(seed ^ 9), col);
+        }
+    }
+    if hf(seed ^ 3) > 0.42 {
+        return;
+    }
+    let Some((near, _, _)) = map.nearest_road(c, 45.0) else { return };
+    let back = (c - near).normalize_or_zero();
+    let f = frame_of(&bl.ring);
+    let size = Vec2::new(2.5 + 3.5 * hf(seed ^ 4), 2.0 + 3.0 * hf(seed ^ 5));
+    let mid = c + back * (f.half.y + size.y + 2.5 + 5.0 * hf(seed ^ 6));
+    let (u, v) = (back.perp(), back);
+    let q = [mid - u * size.x - v * size.y, mid + u * size.x - v * size.y, mid + u * size.x + v * size.y, mid - u * size.x + v * size.y];
+    if q.iter().chain([&mid]).any(|p| map.road_at(*p).is_some() || map.buildings_near(*p).any(|b| p.cmpge(b.min - 1.0).all() && p.cmple(b.max + 1.0).all())) {
+        return;
+    }
+    tiles.at(mid, Layer::Field).flat_uv(&q, 0.074, srgb(122, 94, 68), |p| [p.dot(u) / 6.0, p.dot(v) / 6.0]);
+    // Rows of vegetables.
+    let b = tiles.at(mid, Layer::Tuft);
+    let mut y = -size.y + 0.5;
+    let mut row = 0u64;
+    while y < size.y - 0.3 {
+        row += 1;
+        if hf(seed ^ row << 4) < 0.7 {
+            let green = [srgb(86, 138, 58), srgb(120, 160, 70), srgb(70, 112, 70)][(row % 3) as usize];
+            let tall = 0.15 + 0.35 * hf(seed ^ row << 6);
+            let mut x = -size.x + 0.35;
+            while x < size.x - 0.2 {
+                clump(b, mid + u * x + v * y, tall, 0.4, green, seed ^ (row << 20) ^ x.to_bits() as u64);
+                x += 0.75;
+            }
+        }
+        y += 0.95;
+    }
+}
+
+/// Rows of headstones and crosses in cemeteries.
+fn graves(tiles: &mut Tiles, map: &Map) {
+    for l in map.land.iter().filter(|l| l.kind == LandKind::Cemetery) {
+        let f = frame_of(&l.ring);
+        let (u, v) = (f.u, f.u.perp());
+        let mut y = -f.half.y;
+        let mut n = 0u64;
+        while y < f.half.y {
+            let mut x = -f.half.x;
+            while x < f.half.x {
+                n += 1;
+                let p = f.mid + u * x + v * y;
+                x += 2.1;
+                if hf(n) < 0.3 || !point_in_polygon(p, &l.ring) || map.road_at(p).is_some() {
+                    continue;
+                }
+                let stone = [srgb(176, 174, 168), srgb(120, 118, 116), srgb(214, 210, 200), srgb(70, 68, 70)][(hash(n) % 4) as usize];
+                let b = tiles.at(p, Layer::Wall);
+                obox(b, p + u * 0.1, u, Vec2::new(0.45, 0.9), (0.0, 0.22), shade(stone, 0.85));
+                if hf(n ^ 5) < 0.45 {
+                    obox(b, p - u * 0.4, u, Vec2::new(0.06, 0.06), (0.0, 1.3), stone);
+                    obox(b, p - u * 0.4, u, Vec2::new(0.05, 0.32), (0.85, 0.97), stone);
+                } else {
+                    obox(b, p - u * 0.4, u, Vec2::new(0.09, 0.36), (0.0, 0.7 + 0.35 * hf(n ^ 9)), stone);
+                }
+            }
+            y += 2.9;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- trees
+
+#[derive(Clone, Copy, PartialEq)]
+enum Plant {
+    /// Walnut, lime, ash: a rounded crown of several masses of leaves.
+    Round,
+    /// The tall, narrow Lombardy poplar that lines Banat fields.
+    Poplar,
+    Spruce,
+    /// A small fruit tree.
+    Fruit,
+    Bush,
+    /// A distant tree: one rough mass.
+    Far,
+}
+
+struct Planting {
+    at: Vec2,
+    kind: Plant,
+}
+
+/// Points and faces of an icosahedron, optionally with each face split in four.
+fn ball(split: bool) -> (Vec<Vec3>, Vec<[usize; 3]>) {
+    let t = (1.0 + 5f32.sqrt()) / 2.0;
+    let mut verts: Vec<Vec3> = [
+        (-1.0, t, 0.0), (1.0, t, 0.0), (-1.0, -t, 0.0), (1.0, -t, 0.0), (0.0, -1.0, t), (0.0, 1.0, t),
+        (0.0, -1.0, -t), (0.0, 1.0, -t), (t, 0.0, -1.0), (t, 0.0, 1.0), (-t, 0.0, -1.0), (-t, 0.0, 1.0),
+    ]
+    .iter()
+    .map(|&(x, y, z)| Vec3::new(x, y, z).normalize())
+    .collect();
+    let faces: Vec<[usize; 3]> = vec![
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+    ];
+    if !split {
+        return (verts, faces);
+    }
+    let mut middles: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut fine = Vec::with_capacity(80);
+    for f in faces {
+        let m: [usize; 3] = std::array::from_fn(|i| {
+            let (a, b) = (f[i], f[(i + 1) % 3]);
+            *middles.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                verts.push((verts[a] + verts[b]).normalize());
+                verts.len() - 1
+            })
+        });
+        fine.extend_from_slice(&[[f[0], m[0], m[2]], [f[1], m[1], m[0]], [f[2], m[2], m[1]], [m[0], m[1], m[2]]]);
+    }
+    (verts, fine)
+}
+
+/// A lumpy mass of leaves: smoothly shaded, darker underneath, speckled by the leaf texture.
+fn foliage(b: &mut Builder, mesh: &(Vec<Vec3>, Vec<[usize; 3]>), c: Vec3, radius: Vec3, col: [f32; 4], seed: u64) {
+    let base = b.pos.len() as u32;
+    for (i, v) in mesh.0.iter().enumerate() {
+        let bump = 0.66 + 0.5 * hf(seed ^ (i as u64 * 131 + 17));
+        let p = c + *v * radius * bump;
+        let light = 0.62 + 0.5 * (v.y * 0.5 + 0.5) + 0.16 * (hf(seed ^ (i as u64 * 977)) - 0.5);
+        let n = (*v / radius.max(Vec3::splat(0.1))).normalize_or(Vec3::Y);
+        b.v(p, (n + Vec3::Y * 0.35).normalize(), shade(col, light), [(p.x + p.z * 0.7) / 2.2, (p.y + (p.x - p.z) * 0.45) / 2.2]);
+    }
+    for f in &mesh.1 {
+        b.idx.extend_from_slice(&[base + f[0] as u32, base + f[1] as u32, base + f[2] as u32]);
+    }
+    // Sprigs of leaves poking out all over break up the outline.
+    let sprigs: usize = if mesh.0.len() > 12 { 24 } else { 10 };
+    let size = radius.x.max(radius.z) * if mesh.0.len() > 12 { 0.19 } else { 0.27 };
+    for i in 0..sprigs {
+        let k = seed ^ (i as u64 * 7919 + 3);
+        // Each grows from a point of the lumpy surface, so none floats free.
+        let at = (i * mesh.0.len() / sprigs + (k % 3) as usize) % mesh.0.len();
+        let dir = mesh.0[at];
+        let p = c + (Vec3::from(b.pos[base as usize + at]) - c) * 0.93;
+        let side = dir.cross(Vec3::new(hf(k ^ 2) - 0.5, 1.0, hf(k ^ 3) - 0.5)).normalize_or(Vec3::X) * size * 0.7;
+        let tip = p + (dir + Vec3::new(hf(k ^ 4) - 0.5, hf(k ^ 5) - 0.7, hf(k ^ 6) - 0.5)).normalize_or(dir) * size;
+        let light = 0.66 + 0.48 * (dir.y * 0.5 + 0.5) + 0.2 * (hf(k ^ 7) - 0.5);
+        let n = (dir + Vec3::Y * 0.5).normalize_or(Vec3::Y);
+        let uv = [hf(k ^ 8), hf(k ^ 9)];
+        let q = [b.v(p - side, n, shade(col, light), uv), b.v(p + side, n, shade(col, light), [uv[0] + 0.15, uv[1]]), b.v(tip, n, shade(col, light * 1.08), [uv[0], uv[1] + 0.2])];
+        b.idx.extend_from_slice(&q);
+    }
+}
+
+fn trunk(b: &mut Builder, p: Vec2, r: f32, h: f32, col: [f32; 4]) {
+    let sides = 6;
+    for i in 0..sides {
+        let a0 = i as f32 / sides as f32 * std::f32::consts::TAU;
+        let a1 = (i + 1) as f32 / sides as f32 * std::f32::consts::TAU;
+        let q = [p + Vec2::from_angle(a1) * r, p + Vec2::from_angle(a0) * r, p + Vec2::from_angle(a0) * r * 0.65, p + Vec2::from_angle(a1) * r * 0.65];
+        let n = Vec2::from_angle((a0 + a1) / 2.0);
+        b.quad(v3(q[0], 0.0), v3(q[1], 0.0), v3(q[2], h), v3(q[3], h), v3(n, 0.0), col, [[0.0, 0.0], [0.3, 0.0], [0.3, h], [0.0, h]]);
+    }
+}
+
+struct Balls {
+    coarse: (Vec<Vec3>, Vec<[usize; 3]>),
+    fine: (Vec<Vec3>, Vec<[usize; 3]>),
+}
+
+fn plant(tiles: &mut Tiles, balls: &Balls, t: &Planting, seed: u64) {
+    let p = t.at;
+    let mut dice = Dice::new(seed);
+    let bark = srgb(104, 84, 64);
+    let greens = [srgb(78, 118, 50), srgb(96, 134, 56), srgb(68, 104, 48), srgb(112, 140, 58), srgb(86, 124, 62), srgb(126, 138, 54)];
+    let mut leaf = greens[dice.index(greens.len())];
+    match t.kind {
+        Plant::Round => {
+            let s = dice.range(0.75, 1.35);
+            let th = 2.3 * s;
+            trunk(tiles.at(p, Layer::Wood), p, 0.24 * s, th + 1.4 * s, bark);
+            let b = tiles.at(p, Layer::Tree);
+            let crown = v3(p, th + 2.2 * s);
+            foliage(b, &balls.fine, crown, Vec3::new(2.3, 2.0, 2.3) * s, leaf, seed);
+            let first = dice.range(0.0, 6.3);
+            for k in 0..3 {
+                let a = Vec2::from_angle(first + k as f32 * 2.1 + dice.range(-0.4, 0.4)) * dice.range(1.2, 2.0) * s;
+                let at = crown + Vec3::new(a.x, dice.range(-0.7, 1.1) * s, a.y);
+                foliage(b, &balls.fine, at, Vec3::splat(dice.range(1.2, 1.7) * s), shade(leaf, dice.range(0.9, 1.14)), seed ^ (k + 5));
+            }
+        }
+        Plant::Poplar => {
+            let s = dice.range(0.8, 1.25);
+            trunk(tiles.at(p, Layer::Wood), p, 0.25 * s, 2.5 * s, bark);
+            let b = tiles.at(p, Layer::Tree);
+            for (k, (y, r, tall)) in [(3.9, 1.15, 2.1), (6.0, 1.3, 2.4), (8.3, 1.1, 2.3), (10.5, 0.7, 1.9)].into_iter().enumerate() {
+                foliage(b, &balls.fine, v3(p, y * s), Vec3::new(r, tall, r) * s, shade(leaf, 0.88 + 0.05 * k as f32), seed ^ (k as u64 * 9));
+            }
+        }
+        Plant::Spruce => {
+            let s = dice.range(0.7, 1.2);
+            trunk(tiles.at(p, Layer::Wood), p, 0.2 * s, 1.6 * s, bark);
+            leaf = srgb(52, 88, 56);
+            let b = tiles.at(p, Layer::Tree);
+            for tier in 0..4 {
+                let (y, r) = ((1.0 + tier as f32 * 1.35) * s, (2.1 - tier as f32 * 0.42) * s);
+                let sides = 9;
+                let apex = v3(p, y + 2.1 * s);
+                for i in 0..sides {
+                    let ring = |k: i32| {
+                        let a = k as f32 / sides as f32 * std::f32::consts::TAU + tier as f32;
+                        let jag = 0.8 + 0.4 * hf(seed ^ ((tier * 20 + k % sides) as u64));
+                        v3(p + Vec2::from_angle(a) * r * jag, y - 0.15 * jag)
+                    };
+                    let (q0, q1) = (ring(i), ring(i + 1));
+                    let n = (q1 - q0).cross(apex - q0).normalize_or_zero();
+                    let n = if n.y < 0.0 { -n } else { n };
+                    let uv = |q: Vec3| [(q.x + q.z) / 1.4, q.y / 1.4];
+                    let k = [b.v(q0, n, shade(leaf, 0.82), uv(q0)), b.v(q1, n, shade(leaf, 0.82), uv(q1)), b.v(apex, n, shade(leaf, 1.25), uv(apex))];
+                    b.idx.extend_from_slice(&[k[0], k[2], k[1]]);
+                    for (a, c) in [(q0, q0.lerp(q1, 0.5)), (q0.lerp(q1, 0.5), q1)] {
+                        let mid = (a + c) / 2.0;
+                        let out = Vec3::new(mid.x - p.x, 0.0, mid.z - p.y);
+                        let tip = mid + out * 0.2 - Vec3::Y * 0.4 * s;
+                        let t = [b.v(a, n, shade(leaf, 0.86), uv(a)), b.v(c, n, shade(leaf, 0.86), uv(c)), b.v(tip, n, shade(leaf, 0.7), uv(tip))];
+                        b.idx.extend_from_slice(&t);
+                    }
+                }
+            }
+        }
+        Plant::Fruit => {
+            let s = dice.range(0.75, 1.15);
+            trunk(tiles.at(p, Layer::Wood), p, 0.13 * s, 1.6 * s, bark);
+            let b = tiles.at(p, Layer::Tree);
+            foliage(b, &balls.fine, v3(p, 2.4 * s), Vec3::new(1.5, 1.15, 1.5) * s, leaf, seed);
+            foliage(b, &balls.coarse, v3(p + Vec2::from_angle(dice.range(0.0, 6.3)) * 0.8 * s, 2.7 * s), Vec3::splat(0.85 * s), shade(leaf, 1.1), seed ^ 3);
+        }
+        Plant::Bush => {
+            let s = dice.range(0.5, 1.2);
+            let b = tiles.at(p, Layer::Tree);
+            let tint = if dice.chance(0.06) { srgb(136, 118, 50) } else { leaf };
+            foliage(b, &balls.fine, v3(p, 0.55 * s), Vec3::new(1.0, 0.8, 1.0) * s, tint, seed);
+            foliage(b, &balls.coarse, v3(p + Vec2::from_angle(dice.range(0.0, 6.3)) * 0.7 * s, 0.4 * s), Vec3::splat(0.65 * s), shade(tint, 1.1), seed ^ 3);
+        }
+        Plant::Far => {
+            let s = dice.range(0.8, 1.7);
+            let b = tiles.at(p, Layer::Tree);
+            foliage(b, &balls.coarse, v3(p, 3.4 * s), Vec3::new(4.2, 3.8, 4.2) * s, shade(leaf, 0.85), seed);
+        }
+    }
+}
+
+/// OSM maps almost no trees here: fill woods and parks, scatter some along streets, plant
+/// gardens, and close the horizon with tree belts beyond the edge of the map.
+fn planted_trees(map: &Map) -> Vec<Planting> {
+    let mut out: Vec<Planting> = map.trees.iter().map(|&at| Planting { at, kind: Plant::Round }).collect();
+    let blocked = |p: Vec2, margin: f32| {
+        map.road_at(p).is_some()
+            || [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y].iter().any(|d| map.road_at(p + *d * margin).is_some())
+            || map.buildings_near(p).any(|b| p.cmpge(b.min - margin).all() && p.cmple(b.max + margin).all())
+    };
+    let drive = home_drive_end(map).map(|end| (end, HOME + (HOME - end).normalize_or_zero() * 3.5));
+    let on_drive = |p: Vec2| drive.is_some_and(|(a, b)| closest_on_segment(p, a, b).distance(p) < 4.0);
+    let mut seed = 1u64;
+    for l in &map.land {
+        let (spacing, fill) = match l.kind {
+            LandKind::Forest => (7.5, 0.95),
+            LandKind::Grass => (16.0, 0.45),
+            LandKind::Cemetery => (14.0, 0.5),
+            LandKind::Orchard => (6.0, 0.9),
+            LandKind::Meadow => (26.0, 0.4),
+            _ => continue,
+        };
+        let (mut min, mut max) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+        for p in &l.ring {
+            min = min.min(*p);
+            max = max.max(*p);
+        }
+        // Big woods: full density near their edges would be wasted triangles further in.
+        let spacing = if (max - min).x * (max - min).y > 6.0e5 { spacing * 1.5 } else { spacing };
+        let mut y = min.y;
+        while y < max.y {
+            let mut x = min.x;
+            while x < max.x {
+                seed += 1;
+                let p = Vec2::new(x + (hf(seed) - 0.5) * spacing * 0.9, y + (hf(seed ^ 77) - 0.5) * spacing * 0.9);
+                if hf(seed ^ 5) < fill && point_in_polygon(p, &l.ring) && !blocked(p, 1.8) {
+                    let deep = l.kind == LandKind::Forest && map.nearest_road(p, 36.0).is_none() && !near_track(map, p);
+                    let kind = match l.kind {
+                        _ if deep => Plant::Far,
+                        LandKind::Orchard => Plant::Fruit,
+                        LandKind::Forest if hf(seed ^ 8) < 0.2 => Plant::Bush,
+                        _ if hf(seed ^ 9) < 0.08 => Plant::Poplar,
+                        _ if hf(seed ^ 10) < 0.1 => Plant::Spruce,
+                        _ => Plant::Round,
+                    };
+                    out.push(Planting { at: p, kind });
+                }
+                x += spacing;
+            }
+            y += spacing;
+        }
+    }
+    // A few trees along the streets, back behind the fence line (w/2 + 3).
+    for r in &map.roads {
+        if r.dirt && r.kind != RoadKind::Track || matches!(r.kind, RoadKind::Path | RoadKind::Rail | RoadKind::Tram) {
+            continue;
+        }
+        let track = r.kind == RoadKind::Track;
+        along_line(&r.pts, 11.0, |p, d, s| {
+            for side in [-1.0f32, 1.0] {
+                let s = s ^ if side > 0.0 { 0x77 } else { 0 };
+                if hf(s) > if track { 0.1 } else { 0.2 } {
+                    continue;
+                }
+                let at = p + d.perp() * side * (r.width / 2.0 + 4.6 + 2.6 * hf(s ^ 1));
+                if !blocked(at, 2.0) {
+                    let pick = hf(s ^ 2);
+                    out.push(Planting { at, kind: if pick < 0.5 { Plant::Round } else if pick < 0.72 { Plant::Fruit } else if pick < 0.84 { Plant::Spruce } else if track { Plant::Bush } else { Plant::Poplar } });
+                }
+            }
+        });
+    }
+    // Gardens: fruit trees and bushes in the yards, the odd spruce by the door.
+    for (i, b) in map.buildings.iter().enumerate() {
+        if footprint_of(b) < 48.0 {
+            continue;
+        }
+        let c = (b.min + b.max) / 2.0;
+        let reach = (b.max - b.min).max_element() / 2.0;
+        for k in 0..4u64 {
+            let s = hash((i as u64) << 8 | k);
+            if hf(s) > 0.36 {
+                continue;
+            }
+            let at = c + Vec2::from_angle(hf(s ^ 1) * std::f32::consts::TAU) * (reach + 2.2 + 8.0 * hf(s ^ 2));
+            let street = map.nearest_road(at, 14.0).is_some_and(|r| r.0.distance(at) < r.2.width / 2.0 + 4.0);
+            if street || blocked(at, 1.4) || on_drive(at) {
+                continue;
+            }
+            let pick = hf(s ^ 3);
+            let kind = if pick < 0.38 { Plant::Fruit } else if pick < 0.74 { Plant::Bush } else if pick < 0.83 { Plant::Spruce } else if pick < 0.96 { Plant::Round } else { Plant::Poplar };
+            out.push(Planting { at, kind });
+        }
+    }
+    // Tree belts out beyond the map, so the plain ends in a wooded horizon.
+    let centre = (map.min + map.max) / 2.0;
+    let half = (map.max - map.min) / 2.0;
+    for belt in 0..4u64 {
+        let grow = 120.0 + belt as f32 * 330.0;
+        let (w, h) = (half.x + grow, half.y + grow);
+        let corners = [centre + Vec2::new(-w, -h), centre + Vec2::new(w, -h), centre + Vec2::new(w, h), centre + Vec2::new(-w, h), centre + Vec2::new(-w, -h)];
+        along_line(&corners, 9.0, |p, d, s| {
+            // Gaps and clumps: whole stretches are missing.
+            let stretch = noise((p.x / 5000.0).fract().abs(), (p.y / 5000.0).fract().abs(), 19, 400 + belt);
+            if stretch > 0.4 {
+                out.push(Planting { at: p + d.perp() * (hf(s) - 0.5) * 70.0, kind: Plant::Far });
+            }
+        });
+    }
+    out
+}
+
+// ---------------------------------------------------------------- houses
+
+/// Render on village houses. Greys and beiges are the commonest, as along Strada Mare.
+const RENDER: [(u8, u8, u8); 16] = [
+    (196, 194, 188), (178, 178, 174), (210, 206, 196), (214, 200, 174), (200, 184, 156), (224, 212, 186), (240, 238, 232), (242, 238, 226),
+    (236, 224, 194), (186, 172, 150), (232, 208, 146), (228, 192, 166), (194, 208, 186), (196, 208, 218), (160, 162, 162), (216, 214, 208),
+];
+/// Roof tiles: terracotta, brown and dark grey.
+const TILES: [(u8, u8, u8); 10] =
+    [(178, 88, 54), (160, 74, 48), (188, 104, 66), (126, 78, 58), (106, 70, 56), (90, 90, 96), (70, 72, 80), (136, 64, 50), (112, 112, 114), (96, 56, 44)];
+const SHUTTERS: [(u8, u8, u8); 5] = [(104, 72, 48), (70, 96, 76), (234, 232, 226), (74, 80, 90), (128, 54, 46)];
+const DOORS: [(u8, u8, u8); 6] = [(106, 68, 44), (72, 50, 38), (230, 228, 222), (62, 68, 76), (134, 86, 50), (112, 40, 34)];
 
 fn pick(list: &[(u8, u8, u8)], seed: u64) -> [f32; 4] {
     let (r, g, b) = list[(seed % list.len() as u64) as usize];
     srgb(r, g, b)
 }
 
-/// Render on village houses: white, cream, beige, light grey and pale pastels.
-const RENDER: [(u8, u8, u8); 12] = [
-    (240, 238, 232), (242, 240, 236), (238, 228, 200), (232, 220, 190), (216, 200, 172), (206, 190, 166),
-    (208, 208, 204), (188, 188, 186), (232, 210, 150), (230, 196, 172), (196, 212, 188), (194, 208, 220),
-];
-/// Roof tiles: terracotta and brown mostly, some dark grey.
-const TILES: [(u8, u8, u8); 8] = [(176, 86, 52), (162, 74, 46), (184, 100, 62), (122, 76, 56), (104, 68, 54), (88, 88, 92), (72, 74, 80), (134, 62, 48)];
-/// Old-town plaster: ochre, cream and faded pastels.
-const OLD_TOWN: [(u8, u8, u8); 9] =
-    [(222, 176, 98), (206, 156, 88), (236, 220, 178), (240, 228, 196), (226, 182, 156), (182, 200, 168), (168, 190, 200), (232, 200, 130), (214, 206, 190)];
-/// Prefab blocks: greys and beiges, a few repainted ones.
-const BLOCKS: [(u8, u8, u8); 7] = [(196, 194, 188), (180, 180, 176), (206, 196, 176), (192, 180, 160), (214, 208, 196), (200, 184, 164), (186, 190, 192)];
-
-/// Is `p` in the old quarters: Cetate around Piața Unirii, Fabric or Iosefin?
-fn old_town(map: &Map, p: Vec2) -> bool {
-    p.distance(CITY_CENTRE) < 850.0 || map.places.iter().any(|q| matches!(q.name.as_str(), "Fabric" | "Iosefin") && q.kind == "suburb" && q.pos.distance(p) < 650.0)
-}
-
-fn look(map: &Map, bl: &Building, c: Vec2, footprint: f32, seed: u64) -> Look {
-    use BuildingKind as K;
-    let (a, b) = (seed >> 8, seed >> 24);
-    let flat_roof = pick(&[(118, 116, 112), (136, 132, 126), (100, 100, 102)], b);
-    let house = Look { facade: Layer::House, wall: pick(&RENDER, a), roof: pick(&TILES, b), bay: 4.0, floor: 3.0, pitched: true, door: true };
-    let plain = |wall, roof, pitched| Look { facade: Layer::Plain, wall, roof, bay: 4.0, floor: 3.0, pitched, door: false };
-    let village = map.is_village(c);
-    match bl.kind {
-        K::Church => Look { facade: Layer::Old, wall: srgb(240, 232, 214), roof: pick(&[(70, 104, 90), (150, 70, 46), (92, 92, 96)], b), bay: 4.5, floor: 5.5, pitched: true, door: true },
-        K::Industrial => plain(pick(&[(190, 190, 182), (168, 174, 178), (198, 192, 176)], a), pick(&[(146, 146, 146), (114, 128, 142), (150, 108, 90)], b), bl.height <= 4.0),
-        // Sheds, garages and summer kitchens.
-        K::Other if footprint < 45.0 || bl.height < 3.0 => plain(pick(&RENDER, a), pick(&TILES, b), true),
-        K::Commercial if bl.height >= 12.0 && !(old_town(map, c)) => {
-            Look { facade: Layer::Glass, wall: pick(&[(150, 190, 222), (130, 176, 206), (168, 196, 214), (140, 184, 190)], a), roof: flat_roof, bay: 3.0, floor: 3.3, pitched: false, door: false }
-        }
-        K::House | K::Other if village && footprint < 420.0 && bl.height <= 9.5 => Look { pitched: seed % 12 != 0, ..house },
-        K::Apartments if village && bl.height <= 10.0 => house,
-        _ if village => {
-            // Village shops, schools and other big buildings.
-            Look { door: false, pitched: bl.height <= 10.0 && a % 3 != 0, wall: pick(&RENDER, a), ..house }
-        }
-        // Tower and slab blocks, wherever they stand.
-        K::Apartments if bl.height >= 14.0 && !(old_town(map, c) && footprint < 900.0) => {
-            Look { facade: Layer::Block, wall: pick(&BLOCKS, a), roof: flat_roof, bay: 3.2, floor: 2.9, pitched: false, door: false }
-        }
-        _ if old_town(map, c) && bl.height >= 6.0 => {
-            Look { facade: Layer::Old, wall: pick(&OLD_TOWN, a), roof: pick(&TILES, b), bay: 3.0, floor: 3.6, pitched: a % 3 != 0, door: false }
-        }
-        K::House => house,
-        K::Other if bl.height <= 7.5 && footprint < 300.0 => house,
-        K::Commercial if footprint > 1500.0 => plain(pick(&[(214, 216, 218), (196, 204, 210), (226, 220, 208)], a), flat_roof, false),
-        _ if bl.height >= 12.0 => Look { facade: Layer::Block, wall: pick(&BLOCKS, a), roof: flat_roof, bay: 3.2, floor: 2.9, pitched: false, door: false },
-        _ => Look { facade: Layer::Old, wall: pick(&OLD_TOWN, a), roof: pick(&TILES, b), bay: 3.4, floor: 3.4, pitched: a % 2 == 0, door: false },
-    }
-}
-
 fn signed_area(r: &[Vec2]) -> f32 {
     (0..r.len()).map(|i| r[i].perp_dot(r[(i + 1) % r.len()])).sum::<f32>() / 2.0
 }
 
-fn building(tiles: &mut Tiles, map: &Map, bl: &Building, seed: u64) {
-    let ring = &bl.ring;
-    let n = ring.len();
-    let mid_all = centroid(ring);
-    let area = signed_area(ring);
-    let footprint = area.abs();
-    let l = look(map, bl, mid_all, footprint, seed);
-    // Counter-clockwise (seen from above with z south) so walls face out.
-    let ccw = area > 0.0;
-    // OSM often has outlines on top of each other: a few centimetres keep their roofs apart.
-    let h = bl.height + hf(seed ^ 0x2F) * 0.12;
-    let floors = (h / l.floor).round().max(1.0);
-    let small = l.facade == Layer::House && footprint < 130.0;
-    // The street the front door looks at.
-    let street = if l.door { map.nearest_road(mid_all, 40.0).map(|r| (r.0 - mid_all).normalize_or_zero()) } else { None };
-    let mut front: Option<(f32, Vec2, Vec2, Vec3, f32)> = None;
-    for i in 0..n {
-        let (a, c) = if ccw { (ring[(i + 1) % n], ring[i]) } else { (ring[i], ring[(i + 1) % n]) };
-        let len = a.distance(c);
-        if len < 0.01 {
-            continue;
-        }
-        let d = (c - a) / len;
-        // The outline's winding says which side is outside, even on L-shaped houses.
-        let out = if ccw { (ring[(i + 1) % n] - ring[i]).perp() } else { -(ring[(i + 1) % n] - ring[i]).perp() };
-        let out = -out.normalize_or_zero();
-        let nrm = Vec3::new(out.x, 0.0, out.y);
-        // The same few centimetres of difference for walls that two outlines share.
-        let skin = out * (hf(seed ^ 0x51D) * 0.05);
-        let (wa, wc) = (a + skin, c + skin);
-        // Light falls a little differently on each wall.
-        let col = shade(l.wall, 0.9 + 0.1 * nrm.dot(Vec3::new(0.3, 0.0, -0.95).normalize()).abs());
-        // Whole bays only, so no window is cut off at a corner.
-        let mut bays = (len / l.bay).round();
-        if l.facade == Layer::House {
-            bays = (len / l.bay).floor();
-            // Small houses often have a blank side.
-            if small && hf(seed ^ (i as u64 * 131)) < 0.3 {
-                bays = 0.0;
-            }
-        }
-        if l.facade == Layer::Block {
-            // The block texture holds two bays: one with a balcony, one with a window.
-            bays = (len / (l.bay * 2.0)).round().max(if len > 2.6 { 0.5 } else { 0.0 });
-        }
-        let windows = l.facade != Layer::Plain && bays > 0.0;
-        let layer = if windows { l.facade } else { Layer::Plain };
-        let uv = if windows { [[0.0, floors], [bays, floors], [bays, 0.0], [0.0, 0.0]] } else { [[0.0, h / 4.0], [len / 4.0, h / 4.0], [len / 4.0, 0.0], [0.0, 0.0]] };
-        tiles.at(mid_all, layer).quad(Vec3::new(wa.x, 0.0, wa.y), Vec3::new(wc.x, 0.0, wc.y), Vec3::new(wc.x, h, wc.y), Vec3::new(wa.x, h, wa.y), nrm, col, uv);
-        if let Some(s) = street {
-            let score = out.dot(s) * len.min(7.0);
-            if len > 2.4 && front.is_none_or(|f| score > f.0) {
-                // Between two windows, or off to one side of a single one.
-                let t = if bays >= 2.0 { 1.0 / bays } else { 0.17f32.max(0.75 / len) };
-                front = Some((score, wa + d * len * t, d, nrm, h));
-            }
-        }
+fn v3(p: Vec2, y: f32) -> Vec3 {
+    Vec3::new(p.x, y, p.y)
+}
+
+/// Small repeatable random numbers for one building.
+struct Dice {
+    seed: u64,
+    n: u64,
+}
+
+impl Dice {
+    fn new(seed: u64) -> Dice {
+        Dice { seed, n: 0 }
     }
-    if let Some((_, p, d, nrm, h)) = front {
-        let b = tiles.at(mid_all, Layer::Plain);
-        let leaf = pick(&[(106, 68, 46), (74, 52, 40), (228, 226, 220), (70, 78, 86), (130, 84, 50)], seed >> 40);
-        let top = 2.2f32.min(h - 0.25);
-        let out = Vec2::new(nrm.x, nrm.z);
-        for (half, y0, y1, off, col) in [(0.62, 0.0, top + 0.12, 0.04, srgb(226, 222, 212)), (0.5, 0.0, top, 0.07, leaf), (0.75, 0.0, 0.18, 0.10, srgb(150, 146, 138))] {
-            let (a, c) = (p - d * half + out * off, p + d * half + out * off);
-            b.quad(Vec3::new(a.x, y0, a.y), Vec3::new(c.x, y0, c.y), Vec3::new(c.x, y1, c.y), Vec3::new(a.x, y1, a.y), nrm, col, [[0.02; 2]; 4]);
-        }
+    fn f(&mut self) -> f32 {
+        self.n += 1;
+        hf(self.seed ^ self.n.wrapping_mul(0x2545_F491_4F6C_DD1D))
     }
-    // Roofs: pitched where the outline allows, otherwise flat.
-    let size = (bl.max - bl.min).max_element();
-    if l.pitched && n <= 14 && size < 45.0 && pitched_roof(tiles, ring, h, bl.kind == BuildingKind::Church, &l) {
+    fn range(&mut self, a: f32, b: f32) -> f32 {
+        a + (b - a) * self.f()
+    }
+    fn chance(&mut self, p: f32) -> bool {
+        self.f() < p
+    }
+    fn index(&mut self, n: usize) -> usize {
+        ((self.f() * n as f32) as usize).min(n - 1)
+    }
+}
+
+/// One side of a building: points are given as metres along it, height, and metres out.
+#[derive(Clone, Copy)]
+struct Wall {
+    a: Vec2,
+    along: Vec2,
+    out: Vec2,
+    len: f32,
+}
+
+impl Wall {
+    fn at(&self, t: f32, y: f32, depth: f32) -> Vec3 {
+        v3(self.a + self.along * t + self.out * depth, y)
+    }
+
+    /// A flat rectangle on the wall, `depth` metres proud of it.
+    fn panel(&self, b: &mut Builder, t: (f32, f32), y: (f32, f32), depth: f32, col: [f32; 4]) {
+        let q = [self.at(t.0, y.0, depth), self.at(t.1, y.0, depth), self.at(t.1, y.1, depth), self.at(t.0, y.1, depth)];
+        b.quad(q[0], q[1], q[2], q[3], v3(self.out, 0.0), col, [[t.0 / 3.0, y.0 / 3.0], [t.1 / 3.0, y.0 / 3.0], [t.1 / 3.0, y.1 / 3.0], [t.0 / 3.0, y.1 / 3.0]]);
+    }
+
+    /// A shallow ledge seen from above and in front: sills.
+    fn ledge(&self, b: &mut Builder, t: (f32, f32), y: (f32, f32), depth: f32, col: [f32; 4]) {
+        self.panel(b, t, y, depth, shade(col, 0.82));
+        b.quad(self.at(t.0, y.1, 0.0), self.at(t.1, y.1, 0.0), self.at(t.1, y.1, depth), self.at(t.0, y.1, depth), Vec3::Y, col, [[0.0; 2]; 4]);
+    }
+
+    /// A block standing out from the wall: sills, slabs, steps, boxes.
+    fn slab(&self, b: &mut Builder, t: (f32, f32), y: (f32, f32), d: (f32, f32), col: [f32; 4]) {
+        let mid = self.a + self.along * (t.0 + t.1) / 2.0 + self.out * (d.0 + d.1) / 2.0;
+        obox(b, mid, self.along, Vec2::new((t.1 - t.0) / 2.0, (d.1 - d.0) / 2.0), y, col);
+    }
+}
+
+/// An upright box: `axis` is its first horizontal direction, `half` its half sizes along and
+/// across it, `y` its bottom and top. The underside is included only when it is off the ground.
+fn obox(b: &mut Builder, c: Vec2, axis: Vec2, half: Vec2, y: (f32, f32), col: [f32; 4]) {
+    let (u, v) = (axis * half.x, axis.perp() * half.y);
+    let q = [c - u - v, c + u - v, c + u + v, c - u + v];
+    let normals = [-axis.perp(), axis, axis.perp(), -axis];
+    for i in 0..4 {
+        let (p, r) = (q[i], q[(i + 1) % 4]);
+        let w = p.distance(r) / 2.0;
+        let k = 0.86 + 0.14 * normals[i].dot(Vec2::new(-0.7, 0.72)).max(0.0);
+        b.quad(v3(p, y.0), v3(r, y.0), v3(r, y.1), v3(p, y.1), v3(normals[i], 0.0), shade(col, k), [[0.0, y.0 / 2.0], [w, y.0 / 2.0], [w, y.1 / 2.0], [0.0, y.1 / 2.0]]);
+    }
+    let uv = [[0.0, 0.0], [half.x, 0.0], [half.x, half.y], [0.0, half.y]];
+    b.quad(v3(q[0], y.1), v3(q[1], y.1), v3(q[2], y.1), v3(q[3], y.1), Vec3::Y, col, uv);
+    if y.0 > 0.5 {
+        b.quad(v3(q[3], y.0), v3(q[2], y.0), v3(q[1], y.0), v3(q[0], y.0), -Vec3::Y, shade(col, 0.7), uv);
+    }
+}
+
+/// A beam from `a` to `b` in any direction (its two upper faces): ridge caps, rails, rafters.
+fn beam(b: &mut Builder, a: Vec3, c: Vec3, r: f32, col: [f32; 4]) {
+    let d = (c - a).normalize_or_zero();
+    if d == Vec3::ZERO {
         return;
     }
-    let roof = if l.pitched { shade(l.roof, 0.85) } else { l.roof };
-    tiles.at(mid_all, Layer::Plain).flat_uv(ring, h, roof, |p| [p.x / 4.0, p.y / 4.0]);
-    // A parapet edge, lighter.
-    if !l.pitched && footprint > 120.0 {
-        let closed = ring.iter().copied().chain(std::iter::once(ring[0])).collect::<Vec<_>>();
-        tiles.at(mid_all, Layer::Plain).strip(&closed, 0.4, h + 0.05, shade(l.wall, 0.95));
+    let side = d.cross(Vec3::Y).normalize_or(Vec3::X) * r;
+    let up = side.cross(d).normalize_or(Vec3::Y) * r;
+    let up = if up.y < 0.0 { -up } else { up };
+    for (p, q, n) in [(side, up, side + up), (up, -side, up - side)] {
+        b.quad(a + p, c + p, c + q, a + q, n.normalize_or_zero(), col, [[0.02; 2]; 4]);
     }
+}
+
+/// A triangle with its normal worked out to face up or outward.
+fn face3(b: &mut Builder, q: [Vec3; 3], col: [f32; 4], uv: [[f32; 2]; 3], facing: Vec3) {
+    let n = (q[1] - q[0]).cross(q[2] - q[0]).normalize_or(Vec3::Y);
+    let n = if n.dot(facing) < 0.0 { -n } else { n };
+    let i: [u32; 3] = std::array::from_fn(|j| b.v(q[j], n, col, uv[j]));
+    b.idx.extend_from_slice(&[i[0], i[2], i[1]]);
 }
 
 /// One sloping roof face: the eave from `a` to `b`, then up to `c` and `d` (`d == c` for a
@@ -547,238 +1300,765 @@ fn building(tiles: &mut Tiles, map: &Map, bl: &Building, seed: u64) {
 fn roof_face(b: &mut Builder, q: [Vec3; 4], col: [f32; 4]) {
     let n = (q[1] - q[0]).cross(q[3] - q[0]).normalize_or(Vec3::Y);
     let n = if n.y < 0.0 { -n } else { n };
-    let k = 0.82 + 0.18 * n.dot(Vec3::new(-0.55, 0.62, 0.5).normalize()).max(0.0);
     let along = (q[1] - q[0]).normalize_or_zero();
     let uv = q.map(|p| {
         let r = p - q[0];
         let u = r.dot(along);
-        [u / 2.0, -(r - along * u).length() / 2.0]
+        [u / 2.4, -(r - along * u).length() / 2.4]
     });
-    let i: [u32; 4] = std::array::from_fn(|j| b.v(q[j], n, shade(col, k), uv[j]));
+    let i: [u32; 4] = std::array::from_fn(|j| b.v(q[j], n, col, uv[j]));
     b.idx.extend_from_slice(&[i[0], i[2], i[1]]);
     if q[2] != q[3] {
         b.idx.extend_from_slice(&[i[0], i[3], i[2]]);
     }
 }
 
-/// A hipped roof over a roughly rectangular outline, or a sloped rim around a flat top over
-/// other shapes (L-shaped houses). Returns false if the outline suits neither.
-fn pitched_roof(tiles: &mut Tiles, ring: &[Vec2], h: f32, church: bool, l: &Look) -> bool {
+/// The smallest box around an outline that is lined up with its longest side. `u` is the long axis.
+struct Frame {
+    mid: Vec2,
+    u: Vec2,
+    /// Half length and half width.
+    half: Vec2,
+    /// How much of the box the outline fills.
+    fill: f32,
+}
+
+fn frame_of(ring: &[Vec2]) -> Frame {
     let n = ring.len();
-    let c = centroid(ring);
-    let max_rise = if church { 9.0 } else { 3.6 };
-    // The box around the outline, lined up with its longest side.
-    let Some(side) = (0..n).map(|i| ring[(i + 1) % n] - ring[i]).max_by(|a, b| a.length_squared().total_cmp(&b.length_squared())) else { return false };
-    let mut u = side.normalize_or(Vec2::X);
+    let side = (0..n).map(|i| ring[(i + 1) % n] - ring[i]).max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
+    let mut u = side.unwrap_or(Vec2::X).normalize_or(Vec2::X);
     let extent = |axis: Vec2| ring.iter().fold((f32::MAX, f32::MIN), |m, p| (m.0.min(p.dot(axis)), m.1.max(p.dot(axis))));
     let (mut eu, mut ev) = (extent(u), extent(u.perp()));
     if eu.1 - eu.0 < ev.1 - ev.0 {
         u = u.perp();
         (eu, ev) = (extent(u), extent(u.perp()));
     }
-    let v = u.perp();
-    let (lu, lv) = (eu.1 - eu.0, ev.1 - ev.0);
-    let area = signed_area(ring);
-    if area.abs() > 0.8 * lu * lv {
-        let mid = u * (eu.0 + eu.1) / 2.0 + v * (ev.0 + ev.1) / 2.0;
-        // Eaves hang a little over the walls.
-        let (a, b) = (lu / 2.0 + 0.4, lv / 2.0 + 0.4);
-        let rise = (b * if church { 1.1 } else { 0.62 }).clamp(0.8, max_rise);
-        let at = |x: f32, z: f32, y: f32| {
-            let p = mid + u * x + v * z;
-            Vec3::new(p.x, y, p.y)
-        };
-        let (e, top) = (h - 0.08, h + rise);
-        let ridge = (a - b).max(0.0);
-        let (r0, r1) = (at(-ridge, 0.0, top), at(ridge, 0.0, top));
-        let corners = [at(-a, -b, e), at(a, -b, e), at(a, b, e), at(-a, b, e)];
-        let roof = tiles.at(c, Layer::Roof);
-        roof_face(roof, [corners[0], corners[1], r1, r0], l.roof);
-        roof_face(roof, [corners[2], corners[3], r0, r1], l.roof);
-        roof_face(roof, [corners[1], corners[2], r1, r1], l.roof);
-        roof_face(roof, [corners[3], corners[0], r0, r0], l.roof);
-        return true;
-    }
-    // Pull every wall line inward and slope up to it.
-    let inset = (lv * 0.26).clamp(0.9, 2.4);
-    let turn = area.signum();
-    let inner: Vec<Vec2> = (0..n)
+    let size = Vec2::new(eu.1 - eu.0, ev.1 - ev.0);
+    Frame { mid: u * (eu.0 + eu.1) / 2.0 + u.perp() * (ev.0 + ev.1) / 2.0, u, half: size / 2.0, fill: signed_area(ring).abs() / (size.x * size.y).max(0.01) }
+}
+
+/// Moves every wall line of an outline sideways by `by` metres (positive is inward). None if
+/// the outline would fold over itself.
+fn offset_ring(ring: &[Vec2], by: f32) -> Option<Vec<Vec2>> {
+    let n = ring.len();
+    let turn = signed_area(ring).signum();
+    let moved: Vec<Vec2> = (0..n)
         .map(|i| {
             let (prev, p, next) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]);
             let n0 = (p - prev).normalize_or_zero().perp() * turn;
             let n1 = (next - p).normalize_or_zero().perp() * turn;
-            p + (n0 + n1) / (1.0 + n0.dot(n1)).max(0.35) * inset
+            p + (n0 + n1) / (1.0 + n0.dot(n1)).max(0.35) * by
         })
         .collect();
-    let inner_area = signed_area(&inner);
-    let edges_kept = (0..n).all(|i| (inner[(i + 1) % n] - inner[i]).dot(ring[(i + 1) % n] - ring[i]) >= 0.0);
-    if !edges_kept || inner_area * turn <= 0.0 || !inner.iter().all(|p| point_in_polygon(*p, ring)) {
-        return false;
+    let kept = (0..n).all(|i| (moved[(i + 1) % n] - moved[i]).dot(ring[(i + 1) % n] - ring[i]) >= 0.0);
+    (kept && signed_area(&moved) * turn > 0.0 && (by < 0.0 || moved.iter().all(|p| point_in_polygon(*p, ring)))).then_some(moved)
+}
+
+/// How a roof is finished.
+#[derive(Clone, Copy)]
+struct RoofStyle {
+    tiles: [f32; 4],
+    trim: [f32; 4],
+    wall: [f32; 4],
+    /// Metres of rise per metre toward the ridge.
+    pitch: f32,
+    max_rise: f32,
+    overhang: f32,
+    gable: bool,
+}
+
+/// What a pitched roof covered: enough to stand chimneys and panels on it.
+struct RoofShape {
+    frame: Frame,
+    /// Half length and width including the overhang, eave and ridge heights, ridge half length.
+    a: f32,
+    b: f32,
+    eave: f32,
+    top: f32,
+    ridge: f32,
+}
+
+impl RoofShape {
+    /// The roof's surface point at `x` along the ridge and `z` across it.
+    fn at(&self, x: f32, z: f32, lift: f32) -> Vec3 {
+        let k = 1.0 - (z.abs() / self.b).min(1.0);
+        v3(self.frame.mid + self.frame.u * x + self.frame.u.perp() * z, self.eave + (self.top - self.eave) * k + lift)
     }
-    let top = h + (inset * 0.62).min(max_rise);
-    let at = |p: Vec2, y: f32| Vec3::new(p.x, y, p.y);
+}
+
+/// A hipped or gabled roof with overhanging eaves over a rectangle: tiles, soffit, fascia
+/// boards, gutters and ridge caps.
+fn rect_roof(tiles: &mut Tiles, frame: Frame, h: f32, s: &RoofStyle) -> RoofShape {
+    // A gable end needs a whole wall under it; on notched outlines the roof is hipped.
+    let s = &RoofStyle { gable: s.gable && frame.fill > 0.93, ..*s };
+    let (a, b) = (frame.half.x + s.overhang, frame.half.y + s.overhang);
+    let rise = (b * s.pitch).clamp(0.5, s.max_rise);
+    let (mid, u, v) = (frame.mid, frame.u, frame.u.perp());
+    let (e, top) = (h - 0.05, h + rise);
+    let ridge = if s.gable { a } else { (a - b).max(0.0) };
+    let at = |x: f32, z: f32, y: f32| v3(mid + u * x + v * z, y);
+    let (r0, r1) = (at(-ridge, 0.0, top), at(ridge, 0.0, top));
+    let c = [at(-a, -b, e), at(a, -b, e), at(a, b, e), at(-a, b, e)];
+    let roof = tiles.at(mid, Layer::Roof);
+    roof_face(roof, [c[0], c[1], r1, r0], s.tiles);
+    roof_face(roof, [c[2], c[3], r0, r1], s.tiles);
+    if !s.gable {
+        roof_face(roof, [c[1], c[2], r1, r1], s.tiles);
+        roof_face(roof, [c[3], c[0], r0, r0], s.tiles);
+    }
+    let cap = shade(s.tiles, 0.72);
+    beam(roof, r0 + Vec3::Y * 0.03, r1 + Vec3::Y * 0.03, 0.09, cap);
+    if !s.gable {
+        for (end, i) in [(r0, 0), (r0, 3), (r1, 1), (r1, 2)] {
+            beam(roof, c[i] + Vec3::Y * 0.03, end + Vec3::Y * 0.03, 0.07, cap);
+        }
+    }
+    if s.gable {
+        // The triangles of wall under each end of the ridge, and boards up the slopes.
+        let wall = tiles.at(mid, Layer::Wall);
+        for x in [-1.0f32, 1.0] {
+            let wx = x * frame.half.x;
+            let inner = rise * (1.0 - frame.half.y / b);
+            let q = [at(wx, -frame.half.y, h), at(wx, frame.half.y, h), at(wx, 0.0, top - 0.08)];
+            let (l, r) = (at(wx, -frame.half.y, h + inner - 0.06), at(wx, frame.half.y, h + inner - 0.06));
+            face3(wall, [q[0], q[1], r], s.wall, [[0.0, 0.0], [frame.half.y, 0.0], [frame.half.y, inner / 3.0]], v3(u * x, 0.0));
+            face3(wall, [q[0], r, l], s.wall, [[0.0, 0.0], [frame.half.y, inner / 3.0], [0.0, inner / 3.0]], v3(u * x, 0.0));
+            face3(wall, [l, r, q[2]], s.wall, [[0.0, 0.0], [frame.half.y, 0.0], [frame.half.y / 2.0, rise / 3.0]], v3(u * x, 0.0));
+        }
+        let trim = tiles.at(mid, Layer::Trim);
+        for x in [-a, a] {
+            for z in [-b, b] {
+                beam(trim, at(x, z, e - 0.04), at(x, 0.0, top - 0.04), 0.07, s.trim);
+            }
+        }
+    }
+    // Soffit boards under the eaves, a fascia round their edge and a gutter on it.
+    let trim = tiles.at(mid, Layer::Trim);
+    let w = [(-frame.half.x, -frame.half.y), (frame.half.x, -frame.half.y), (frame.half.x, frame.half.y), (-frame.half.x, frame.half.y)];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        let sloped = s.gable && i % 2 == 1;
+        if sloped {
+            continue;
+        }
+        trim.quad(c[i] - Vec3::Y * 0.02, c[j] - Vec3::Y * 0.02, at(w[j].0, w[j].1, e - 0.02), at(w[i].0, w[i].1, e - 0.02), -Vec3::Y, shade(s.trim, 0.8), [[0.0; 2]; 4]);
+        let outward = (c[i] + c[j]) / 2.0 - v3(mid, e);
+        let n = Vec3::new(outward.x, 0.0, outward.z).normalize_or(Vec3::X);
+        trim.quad(c[i] - Vec3::Y * 0.16, c[j] - Vec3::Y * 0.16, c[j] + Vec3::Y * 0.01, c[i] + Vec3::Y * 0.01, n, s.trim, [[0.0; 2]; 4]);
+        // The gutter, a grey lip below the fascia.
+        trim.quad(c[i] - Vec3::Y * 0.17 + n * 0.07, c[j] - Vec3::Y * 0.17 + n * 0.07, c[j] - Vec3::Y * 0.07 + n * 0.07, c[i] - Vec3::Y * 0.07 + n * 0.07, n, srgb(96, 98, 102), [[0.0; 2]; 4]);
+    }
+    RoofShape { frame, a, b, eave: e, top, ridge }
+}
+
+/// For outlines that are not rectangles (L-shaped houses): slopes up from the eaves all round
+/// to a flat middle. False if the outline suits that badly.
+fn rim_roof(tiles: &mut Tiles, ring: &[Vec2], h: f32, s: &RoofStyle) -> bool {
+    let n = ring.len();
+    let f = frame_of(ring);
+    let inset = (f.half.y * 0.55).clamp(1.0, 2.6);
+    let (Some(inner), Some(outer)) = (offset_ring(ring, inset), offset_ring(ring, -s.overhang)) else { return false };
+    let top = h + ((inset + s.overhang) * s.pitch).min(s.max_rise);
+    let c = centroid(ring);
     let roof = tiles.at(c, Layer::Roof);
     for i in 0..n {
         let j = (i + 1) % n;
-        roof_face(roof, [at(ring[i], h), at(ring[j], h), at(inner[j], top), at(inner[i], top)], l.roof);
+        roof_face(roof, [v3(outer[i], h - 0.05), v3(outer[j], h - 0.05), v3(inner[j], top), v3(inner[i], top)], s.tiles);
+        beam(roof, v3(outer[i], h - 0.02), v3(inner[i], top + 0.03), 0.07, shade(s.tiles, 0.72));
+        beam(roof, v3(inner[i], top + 0.03), v3(inner[j], top + 0.03), 0.08, shade(s.tiles, 0.72));
     }
-    roof.flat_uv(&inner, top, shade(l.roof, 0.95), |p| [p.x / 2.0, p.y / 2.0]);
+    roof.flat_uv(&inner, top, shade(s.tiles, 0.93), |p| [p.x / 2.4, p.y / 2.4]);
+    let trim = tiles.at(c, Layer::Trim);
+    let turn = signed_area(ring).signum();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        trim.quad(v3(outer[i], h - 0.07), v3(outer[j], h - 0.07), v3(ring[j], h - 0.07), v3(ring[i], h - 0.07), -Vec3::Y, shade(s.trim, 0.8), [[0.0; 2]; 4]);
+        let nrm = v3(-(outer[j] - outer[i]).normalize_or_zero().perp() * turn, 0.0);
+        trim.quad(v3(outer[i], h - 0.21), v3(outer[j], h - 0.21), v3(outer[j], h - 0.04), v3(outer[i], h - 0.04), nrm, s.trim, [[0.0; 2]; 4]);
+    }
     true
 }
 
-fn tree(b: &mut Builder, p: Vec2, seed: u64) {
-    let s = 0.75 + 0.6 * hf(seed);
-    let conifer = seed % 7 == 0;
-    let trunk = srgb(92, 70, 50);
-    let leaf = [srgb(70, 110, 52), srgb(84, 124, 58), srgb(60, 98, 50), srgb(98, 130, 62)][(seed >> 8) as usize % 4];
-    let th = 2.2 * s;
-    // Trunk: a five-sided prism.
-    let r = 0.22 * s;
-    for i in 0..5 {
-        let a0 = i as f32 / 5.0 * std::f32::consts::TAU;
-        let a1 = (i + 1) as f32 / 5.0 * std::f32::consts::TAU;
-        let q0 = Vec3::new(p.x + a0.cos() * r, 0.0, p.y + a0.sin() * r);
-        let q1 = Vec3::new(p.x + a1.cos() * r, 0.0, p.y + a1.sin() * r);
-        let n = Vec3::new((a0 + a1).cos() * 0.5, 0.0, (a0 + a1).sin() * 0.5).normalize();
-        b.quad(q1, q0, q0 + Vec3::Y * th, q1 + Vec3::Y * th, n, trunk, [[0.02; 2]; 4]);
-    }
-    if conifer {
-        let base = Vec3::new(p.x, th * 0.6, p.y);
-        let top = base + Vec3::Y * 7.0 * s;
-        let rr = 2.2 * s;
-        for i in 0..7 {
-            let a0 = i as f32 / 7.0 * std::f32::consts::TAU;
-            let a1 = (i + 1) as f32 / 7.0 * std::f32::consts::TAU;
-            let q0 = base + Vec3::new(a0.cos() * rr, 0.0, a0.sin() * rr);
-            let q1 = base + Vec3::new(a1.cos() * rr, 0.0, a1.sin() * rr);
-            let n = (q1 - q0).cross(top - q0).normalize_or_zero();
-            let n = if n.y < 0.0 { -n } else { n };
-            let c = shade(leaf, 0.8);
-            let i0 = b.v(q0, n, c, [0.02; 2]);
-            let i1 = b.v(q1, n, c, [0.02; 2]);
-            let i2 = b.v(top, n, c, [0.02; 2]);
-            b.idx.extend_from_slice(&[i0, i2, i1, i0, i1, i2]);
-        }
-        return;
-    }
-    // Crown: an icosahedron, squashed and jittered.
-    let t = (1.0 + 5f32.sqrt()) / 2.0;
-    let verts = [
-        Vec3::new(-1.0, t, 0.0), Vec3::new(1.0, t, 0.0), Vec3::new(-1.0, -t, 0.0), Vec3::new(1.0, -t, 0.0),
-        Vec3::new(0.0, -1.0, t), Vec3::new(0.0, 1.0, t), Vec3::new(0.0, -1.0, -t), Vec3::new(0.0, 1.0, -t),
-        Vec3::new(t, 0.0, -1.0), Vec3::new(t, 0.0, 1.0), Vec3::new(-t, 0.0, -1.0), Vec3::new(-t, 0.0, 1.0),
-    ];
-    let faces = [
-        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
-        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
-    ];
-    let rad = (2.2 + 1.6 * hf(seed ^ 5)) * s;
-    let center = Vec3::new(p.x, th + rad * 0.75, p.y);
-    let scale = Vec3::new(rad, rad * 0.85, rad) / (1.0 + t * t).sqrt();
-    let vs: Vec<Vec3> = verts
-        .iter()
-        .enumerate()
-        .map(|(i, v)| center + *v * scale * (0.88 + 0.24 * hf(seed ^ (i as u64 * 31))))
-        .collect();
-    for f in faces {
-        let (a, bb, c) = (vs[f[0]], vs[f[1]], vs[f[2]]);
-        let n = (bb - a).cross(c - a).normalize_or_zero();
-        let k = 0.75 + 0.35 * n.dot(Vec3::new(0.3, 0.9, -0.3).normalize()).max(0.0);
-        let col = shade(leaf, k);
-        let i0 = b.v(a, n, col, [0.02; 2]);
-        let i1 = b.v(bb, n, col, [0.02; 2]);
-        let i2 = b.v(c, n, col, [0.02; 2]);
-        b.idx.extend_from_slice(&[i0, i1, i2]);
+/// A flat roof with a low parapet.
+fn flat_roof(tiles: &mut Tiles, ring: &[Vec2], h: f32, wall: [f32; 4]) {
+    let c = centroid(ring);
+    tiles.at(c, Layer::Wall).flat_uv(ring, h, srgb(112, 108, 102), |p| [p.x / 4.0, p.y / 4.0]);
+    let trim = tiles.at(c, Layer::Trim);
+    for i in 0..ring.len() {
+        beam(trim, v3(ring[i], h + 0.08), v3(ring[(i + 1) % ring.len()], h + 0.08), 0.13, shade(wall, 0.85));
     }
 }
 
-fn traffic_light(b: &mut Builder, p: Vec2) {
-    let pole = srgb(60, 62, 64);
-    let r = 0.09;
-    let top = 4.6;
+/// The walls of an outline, each running so that its outside is to the viewer.
+fn walls_of(ring: &[Vec2], skin: f32) -> Vec<Wall> {
+    let n = ring.len();
+    let turn = signed_area(ring).signum();
+    (0..n)
+        .filter_map(|i| {
+            let (a, c) = if turn > 0.0 { (ring[(i + 1) % n], ring[i]) } else { (ring[i], ring[(i + 1) % n]) };
+            let len = a.distance(c);
+            if len < 0.05 {
+                return None;
+            }
+            let along = (c - a) / len;
+            // The winding says which side is outside, even on L-shaped houses.
+            let edge = (ring[(i + 1) % n] - ring[i]).normalize_or_zero();
+            let out = -edge.perp() * turn;
+            Some(Wall { a: a + out * skin, along, out, len })
+        })
+        .collect()
+}
+
+/// Plain render from the ground to `h`.
+fn raise_walls(tiles: &mut Tiles, c: Vec2, walls: &[Wall], y: (f32, f32), col: [f32; 4], layer: Layer) {
+    for w in walls {
+        // Light falls a little differently on each wall.
+        let k = 0.9 + 0.1 * w.out.dot(Vec2::new(-0.74, 0.67)).max(0.0);
+        w.panel(tiles.at(c, layer), (0.0, w.len), y, 0.0, shade(col, k));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shutters {
+    None,
+    /// Hinged wooden shutters folded back beside the window.
+    Hinged,
+    /// A roller shutter in a box above it, sometimes part way down.
+    Roller,
+}
+
+#[derive(Clone, Copy)]
+struct Joinery {
+    frame: [f32; 4],
+    shutter: [f32; 4],
+    shutters: Shutters,
+}
+
+/// One window: surround, glass with its glazing bars, sill, curtains and shutters.
+fn window(tiles: &mut Tiles, c: Vec2, w: &Wall, t: f32, y: f32, size: Vec2, j: &Joinery, dice: &mut Dice) {
+    let (hw, top) = (size.x / 2.0, y + size.y);
+    let glass = shade(srgb(70, 88, 108), 0.75 + 0.5 * dice.f());
+    w.panel(tiles.at(c, Layer::Glass), (t - hw, t + hw), (y, top), 0.045, glass);
+    let trim = tiles.at(c, Layer::Trim);
+    // The surround shows round the edges of the glass in front of it.
+    w.panel(trim, (t - hw - 0.09, t + hw + 0.09), (y - 0.05, top + 0.09), 0.025, j.frame);
+    w.panel(trim, (t - 0.03, t + 0.03), (y, top), 0.06, j.frame);
+    if size.y > 1.0 {
+        w.panel(trim, (t - hw, t + hw), (y + size.y * 0.68, y + size.y * 0.68 + 0.05), 0.062, j.frame);
+    }
+    if dice.chance(0.35) {
+        let curtain = [srgb(214, 208, 196), srgb(190, 176, 150), srgb(170, 180, 186), srgb(228, 226, 220)][dice.index(4)];
+        let cw = hw * dice.range(0.3, 0.6);
+        w.panel(trim, (t - hw + 0.02, t - hw + cw), (y + 0.04, top - 0.02), 0.052, curtain);
+        w.panel(trim, (t + hw - cw, t + hw - 0.02), (y + 0.04, top - 0.02), 0.052, curtain);
+    }
+    // Sill.
+    w.ledge(trim, (t - hw - 0.15, t + hw + 0.15), (y - 0.12, y - 0.05), 0.15, srgb(178, 174, 166));
+    match j.shutters {
+        Shutters::None => {}
+        Shutters::Hinged => {
+            for side in [-1.0f32, 1.0] {
+                let (a, b) = (t + side * (hw + 0.11), t + side * (hw + 0.11 + hw * 0.92));
+                let (a, b) = (a.min(b), a.max(b));
+                if a < 0.1 || b > w.len - 0.1 {
+                    continue;
+                }
+                w.panel(trim, (a, b), (y - 0.02, top + 0.02), 0.075, j.shutter);
+                let mut s = y + 0.14;
+                while s < top - 0.08 {
+                    w.panel(trim, (a + 0.07, b - 0.07), (s, s + 0.05), 0.082, shade(j.shutter, 0.68));
+                    s += 0.32;
+                }
+            }
+        }
+        Shutters::Roller => {
+            w.slab(trim, (t - hw - 0.09, t + hw + 0.09), (top + 0.07, top + 0.27), (0.0, 0.15), j.shutter);
+            let drop = if dice.chance(0.5) { size.y * dice.range(0.12, 0.7) } else { 0.0 };
+            let mut s = top - drop;
+            if drop > 0.0 {
+                w.panel(trim, (t - hw, t + hw), (s, top), 0.068, j.shutter);
+            }
+            while s < top - 0.05 {
+                w.panel(trim, (t - hw, t + hw), (s, s + 0.025), 0.072, shade(j.shutter, 0.7));
+                s += 0.22;
+            }
+        }
+    }
+}
+
+/// A front door: surround, panelled leaf with a light and a handle, and a step.
+fn door(tiles: &mut Tiles, c: Vec2, w: &Wall, t: f32, frame: [f32; 4], leaf: [f32; 4], dice: &mut Dice) {
+    let trim = tiles.at(c, Layer::Trim);
+    w.panel(trim, (t - 0.64, t + 0.64), (0.3, 2.62), 0.05, frame);
+    w.panel(trim, (t - 0.52, t + 0.52), (0.3, 2.5), 0.065, leaf);
+    for y in [(0.45, 1.15), (1.3, 1.62)] {
+        w.panel(trim, (t - 0.38, t + 0.38), y, 0.072, shade(leaf, 0.82));
+    }
+    w.panel(trim, (t + 0.32, t + 0.40), (1.28, 1.34), 0.095, srgb(205, 200, 180));
+    if dice.chance(0.6) {
+        w.panel(tiles.at(c, Layer::Glass), (t - 0.3, t + 0.3), (1.75, 2.32), 0.075, srgb(110, 130, 148));
+    }
+    let wall = tiles.at(c, Layer::Wall);
+    w.slab(wall, (t - 0.9, t + 0.9), (0.0, 0.3), (0.0, 0.55), srgb(164, 158, 148));
+    w.slab(wall, (t - 0.9, t + 0.9), (0.0, 0.15), (0.55, 0.9), srgb(152, 146, 138));
+}
+
+/// Is there room outside this wall for something `depth` metres deep: no road, no neighbour?
+fn room_before(map: &Map, own: &Building, w: &Wall, t: (f32, f32), depth: f32) -> bool {
+    [t.0, (t.0 + t.1) / 2.0, t.1].iter().all(|&t| {
+        [depth * 0.6, depth + 0.4].iter().all(|&d| {
+            let p = w.a + w.along * t + w.out * d;
+            map.road_at(p).is_none() && !map.buildings_near(p).any(|b| !std::ptr::eq(b, own) && point_in_polygon(p, &b.ring))
+        })
+    })
+}
+
+/// A covered porch along part of the front: floor, posts, beam and a lean-to tiled roof.
+fn porch(tiles: &mut Tiles, c: Vec2, w: &Wall, t: (f32, f32), depth: f32, s: &RoofStyle) {
+    let wall = tiles.at(c, Layer::Wall);
+    w.slab(wall, t, (0.0, 0.28), (0.0, depth), srgb(158, 150, 138));
+    let posts = ((t.1 - t.0) / 2.6).ceil() as i32;
+    for i in 0..=posts {
+        let x = t.0 + 0.12 + (t.1 - t.0 - 0.24) * i as f32 / posts as f32;
+        w.slab(wall, (x - 0.08, x + 0.08), (0.28, 2.58), (depth - 0.2, depth - 0.04), s.trim);
+    }
+    w.slab(wall, t, (2.56, 2.74), (depth - 0.22, depth - 0.02), s.trim);
+    let roof = tiles.at(c, Layer::Roof);
+    let q = [w.at(t.0 - 0.25, 2.74, depth + 0.3), w.at(t.1 + 0.25, 2.74, depth + 0.3), w.at(t.1 + 0.25, 3.05, 0.02), w.at(t.0 - 0.25, 3.05, 0.02)];
+    roof_face(roof, q, s.tiles);
+    let trim = tiles.at(c, Layer::Trim);
     for i in 0..4 {
-        let a0 = i as f32 * std::f32::consts::FRAC_PI_2;
-        let a1 = a0 + std::f32::consts::FRAC_PI_2;
-        let q0 = Vec3::new(p.x + a0.cos() * r, 0.0, p.y + a0.sin() * r);
-        let q1 = Vec3::new(p.x + a1.cos() * r, 0.0, p.y + a1.sin() * r);
-        let n = Vec3::new((a0 + 0.785).cos(), 0.0, (a0 + 0.785).sin());
-        b.quad(q1, q0, q0 + Vec3::Y * top, q1 + Vec3::Y * top, n, pole, [[0.02; 2]; 4]);
-    }
-    boxy(b, Vec3::new(p.x, top - 0.5, p.y), Vec3::new(0.18, 0.5, 0.18), srgb(30, 30, 30));
-}
-
-fn boxy(b: &mut Builder, c: Vec3, h: Vec3, col: [f32; 4]) {
-    let corners = |sx: f32, sy: f32, sz: f32| c + Vec3::new(sx * h.x, sy * h.y, sz * h.z);
-    let faces: [(Vec3, [Vec3; 4]); 5] = [
-        (Vec3::X, [corners(1., -1., -1.), corners(1., -1., 1.), corners(1., 1., 1.), corners(1., 1., -1.)]),
-        (-Vec3::X, [corners(-1., -1., 1.), corners(-1., -1., -1.), corners(-1., 1., -1.), corners(-1., 1., 1.)]),
-        (Vec3::Z, [corners(1., -1., 1.), corners(-1., -1., 1.), corners(-1., 1., 1.), corners(1., 1., 1.)]),
-        (-Vec3::Z, [corners(-1., -1., -1.), corners(1., -1., -1.), corners(1., 1., -1.), corners(-1., 1., -1.)]),
-        (Vec3::Y, [corners(-1., 1., -1.), corners(1., 1., -1.), corners(1., 1., 1.), corners(-1., 1., 1.)]),
-    ];
-    for (n, q) in faces {
-        b.quad(q[0], q[1], q[2], q[3], n, col, [[0.02; 2]; 4]);
+        beam(trim, q[i] - Vec3::Y * 0.06, q[(i + 1) % 4] - Vec3::Y * 0.06, 0.06, s.trim);
     }
 }
 
-/// One stretch of drivable road. Village streets: grass verge, gravel shoulder, narrow asphalt
-/// with crumbling edges and mostly no paint. City streets: pavement, kerb and full markings.
-fn street(tiles: &mut Tiles, c: Vec2, r: &Road, piece: &[Vec2], col: [f32; 4], y: f32) {
-    use RoadKind::*;
-    let paved_street = matches!(r.kind, Primary | Secondary | Tertiary | Residential) && !r.dirt;
-    let white = srgb(236, 236, 232);
-    let yellow = srgb(228, 190, 70);
-
-    if r.dirt {
-        if r.village && r.kind != Path && !r.bridge {
-            tiles.at(c, Layer::Ground).strip(piece, r.width + 2.4, layer::ROAD - 0.045, srgb(112, 140, 68));
-        }
-        tiles.at(c, Layer::Gravel).ragged(piece, r.width, 0.3, y, col);
-        return;
+/// A balcony: concrete slab, then railings of thin bars or a rendered parapet.
+fn balcony(tiles: &mut Tiles, c: Vec2, w: &Wall, t: (f32, f32), y: f32, solid: Option<[f32; 4]>, rail: [f32; 4]) {
+    let depth = 1.05;
+    w.slab(tiles.at(c, Layer::Wall), t, (y - 0.18, y), (0.0, depth), srgb(184, 180, 172));
+    let (a, b, ya) = (t.0 + 0.06, t.1 - 0.06, y + 1.0);
+    if let Some(col) = solid {
+        let wall = tiles.at(c, Layer::Wall);
+        w.slab(wall, (a, b), (y, y + 0.85), (depth - 0.14, depth - 0.04), col);
+        w.slab(wall, (a, a + 0.1), (y, y + 0.85), (0.0, depth - 0.14), col);
+        w.slab(wall, (b - 0.1, b), (y, y + 0.85), (0.0, depth - 0.14), col);
     }
-    if r.village && paved_street {
-        if !r.bridge {
-            tiles.at(c, Layer::Ground).strip(piece, r.width + 5.2, layer::ROAD - 0.045, srgb(114, 142, 68));
+    let trim = tiles.at(c, Layer::Trim);
+    let corners = [w.at(a, ya, 0.0), w.at(a, ya, depth - 0.07), w.at(b, ya, depth - 0.07), w.at(b, ya, 0.0)];
+    for s in corners.windows(2) {
+        beam(trim, s[0], s[1], 0.035, rail);
+        if solid.is_none() {
+            let n = (s[0].distance(s[1]) / 0.19).floor().max(1.0) as i32;
+            let half = (s[1] - s[0]).normalize_or_zero() * 0.018;
+            let facing = Vec3::new(w.out.x, 0.0, w.out.y);
+            for i in 0..=n {
+                let p = s[0].lerp(s[1], i as f32 / n as f32);
+                trim.quad(p - half - Vec3::Y, p + half - Vec3::Y, p + half, p - half, facing, rail, [[0.0; 2]; 4]);
+            }
         }
-        tiles.at(c, Layer::Gravel).ragged(piece, r.width + 2.0, 0.25, layer::ROAD - 0.025, srgb(170, 160, 140));
-        tiles.at(c, Layer::Road).ragged(piece, r.width, 0.13, y, col);
+    }
+}
+
+/// A rendered or brick chimney with a capping slab, standing on the roof at (x, z).
+fn chimney(tiles: &mut Tiles, r: &RoofShape, x: f32, z: f32, brick: bool) {
+    let foot = r.at(x, z, 0.0);
+    let p = Vec2::new(foot.x, foot.z);
+    let top = (foot.y + 0.9).max(r.top + 0.35);
+    let (layer, col) = if brick { (Layer::Brick, srgb(176, 106, 82)) } else { (Layer::Wall, srgb(206, 200, 188)) };
+    obox(tiles.at(p, layer), p, r.frame.u, Vec2::new(0.28, 0.23), (foot.y - 0.35, top), col);
+    let wall = tiles.at(p, Layer::Wall);
+    obox(wall, p, r.frame.u, Vec2::new(0.37, 0.32), (top, top + 0.09), srgb(120, 114, 106));
+    for s in [-0.12, 0.12] {
+        obox(wall, p + r.frame.u * s, r.frame.u, Vec2::new(0.07, 0.07), (top + 0.09, top + 0.34), srgb(96, 62, 48));
+    }
+}
+
+/// Dark solar panels lying on one slope.
+fn solar_panels(tiles: &mut Tiles, r: &RoofShape, dice: &mut Dice) {
+    // The slope that faces more to the south (+z).
+    let side = if r.frame.u.perp().y >= 0.0 { 1.0 } else { -1.0 };
+    let reach = if r.ridge > 1.5 { r.ridge } else { r.a * 0.4 };
+    let count = ((reach * 1.6) / 1.1).floor() as i32;
+    let start = -(count as f32) * 0.55 + dice.range(-0.2, 0.2);
+    for i in 0..count {
+        let x = start + i as f32 * 1.1;
+        let q = [r.at(x, side * r.b * 0.72, 0.1), r.at(x + 1.02, side * r.b * 0.72, 0.1), r.at(x + 1.02, side * r.b * 0.25, 0.1), r.at(x, side * r.b * 0.25, 0.1)];
+        let n = (q[1] - q[0]).cross(q[3] - q[0]).normalize_or(Vec3::Y);
+        tiles.at(r.frame.mid, Layer::Glass).quad(q[0], q[1], q[2], q[3], if n.y < 0.0 { -n } else { n }, srgb(46, 62, 96), [[0.0; 2]; 4]);
+    }
+}
+
+/// Where a house's front door and garage are, for the paths and driveways to the street.
+struct Doorway {
+    at: Vec2,
+    out: Vec2,
+    width: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    House,
+    Outbuilding,
+    Hall,
+    Church,
+}
+
+fn use_of(bl: &Building, footprint: f32) -> Use {
+    use BuildingKind as K;
+    match bl.kind {
+        K::Church => Use::Church,
+        K::Shed => Use::Outbuilding,
+        K::Industrial if footprint < 90.0 => Use::Outbuilding,
+        K::Industrial => Use::Hall,
+        _ if footprint < 48.0 || bl.height < 3.0 => Use::Outbuilding,
+        _ if footprint > 420.0 => Use::Hall,
+        _ => Use::House,
+    }
+}
+
+fn building(tiles: &mut Tiles, map: &Map, bl: &Building, seed: u64, doors: &mut Vec<Doorway>) {
+    let footprint = signed_area(&bl.ring).abs();
+    let mut dice = Dice::new(seed);
+    match use_of(bl, footprint) {
+        Use::House => house(tiles, map, bl, &mut dice, doors),
+        Use::Outbuilding => outbuilding(tiles, map, bl, &mut dice, doors),
+        Use::Hall => hall(tiles, map, bl, &mut dice),
+        Use::Church => church(tiles, bl, &mut dice),
+    }
+}
+
+/// The wall that looks at the street: long, and facing the nearest road.
+fn front_wall(map: &Map, walls: &[Wall], mid: Vec2) -> Option<usize> {
+    let street = map.nearest_road(mid, 45.0).map(|r| (r.0 - mid).normalize_or_zero()).unwrap_or(Vec2::Y);
+    (0..walls.len()).filter(|&i| walls[i].len > 2.2).max_by(|&a, &b| {
+        let score = |i: usize| walls[i].out.dot(street) * walls[i].len.min(7.0);
+        score(a).total_cmp(&score(b))
+    })
+}
+
+fn house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &mut Vec<Doorway>) {
+    let ring = &bl.ring;
+    let c = centroid(ring);
+    // OSM often has outlines on top of each other: a few centimetres keep them apart.
+    let skin = dice.f() * 0.04;
+    let two = bl.height >= 4.8;
+    let floors = if two { 2 } else { 1 };
+    let h = if two { bl.height.clamp(5.7, 7.2) } else { bl.height.clamp(3.2, 3.9) } + skin * 2.0;
+    let storey = (h - 0.25) / floors as f32;
+    let walls = walls_of(ring, skin);
+    let colour = pick(&RENDER, dice.seed >> 8);
+    // Some two-storey houses have the upper floor in another shade.
+    let upper = if two && dice.chance(0.22) { pick(&RENDER, dice.seed >> 20) } else { colour };
+    if two && upper != colour {
+        raise_walls(tiles, c, &walls, (0.0, storey + 0.12), colour, Layer::Wall);
+        raise_walls(tiles, c, &walls, (storey + 0.12, h), upper, Layer::Wall);
     } else {
-        if paved_street {
-            // Pavements, then a pale kerb stone at the edge of the asphalt.
-            let pave = tiles.at(c, Layer::Paving);
-            pave.strip(piece, r.width + 4.4, layer::ROAD - 0.02, srgb(174, 170, 162));
-            pave.strip(piece, r.width + 0.36, layer::ROAD - 0.008, srgb(188, 186, 178));
+        raise_walls(tiles, c, &walls, (0.0, h), colour, Layer::Wall);
+    }
+    let white = srgb(236, 234, 228);
+    let brown = srgb(112, 78, 54);
+    let anthracite = srgb(66, 70, 78);
+    let frame = match dice.index(10) {
+        0..=5 => white,
+        6..=7 => brown,
+        _ => anthracite,
+    };
+    let shutters = match dice.index(20) {
+        0..=10 => Shutters::None,
+        11..=14 => Shutters::Hinged,
+        _ => Shutters::Roller,
+    };
+    let shutter = match shutters {
+        Shutters::Hinged => pick(&SHUTTERS, dice.seed >> 30),
+        _ => [white, brown, anthracite, srgb(206, 200, 186)][dice.index(4)],
+    };
+    let joinery = Joinery { frame, shutter, shutters };
+    // A plinth, and on some houses a band between the floors.
+    let plinth = [srgb(128, 120, 108), srgb(150, 140, 124), srgb(110, 84, 68), srgb(96, 96, 98)][dice.index(4)];
+    let banded = two && dice.chance(0.4);
+    for w in &walls {
+        let trim = tiles.at(c, Layer::Wall);
+        w.panel(trim, (-0.02, w.len + 0.02), (0.0, 0.42), 0.025, plinth);
+        if banded {
+            w.slab(trim, (-0.04, w.len + 0.04), (storey + 0.06, storey + 0.2), (0.0, 0.07), shade(white, 0.95));
         }
-        let asphalt = if r.kind == Path { Layer::Paving } else { Layer::Road };
-        tiles.at(c, asphalt).strip(piece, r.width, y, col);
     }
 
-    let m = tiles.at(c, Layer::Mark);
-    match r.kind {
-        Motorway => {
-            m.dashes(piece, 0.0, 0.2, 1000.0, 1000.0, layer::MARK, yellow);
-            for off in [-r.width / 4.0, r.width / 4.0] {
-                m.dashes(piece, off, 0.15, 4.0, 12.0, layer::MARK, white);
-            }
-            for off in [-r.width / 2.0 + 0.4, r.width / 2.0 - 0.4] {
-                m.dashes(piece, off, 0.15, 1000.0, 1000.0, layer::MARK, white);
-            }
+    let front = front_wall(map, &walls, c);
+    let door_t = front.map(|i| {
+        let len = walls[i].len;
+        if len < 4.4 { len / 2.0 } else { len * dice.range(0.3, 0.7) }
+    });
+    let trim_colour = if frame == white && dice.chance(0.6) { white } else { [brown, white, srgb(150, 106, 70)][dice.index(3)] };
+    let pitch = dice.range(0.55, 0.78);
+    let roof = RoofStyle { tiles: pick(&TILES, dice.seed >> 40), trim: trim_colour, wall: upper, pitch, max_rise: 3.8, overhang: dice.range(0.4, 0.65), gable: dice.chance(0.32) };
+
+    // A porch over the door, or a balcony above it.
+    let mut porch_span = None;
+    let mut balcony_span = None;
+    if let (Some(i), Some(t)) = (front, door_t) {
+        let w = &walls[i];
+        let half = (dice.range(3.0, 6.5) / 2.0).min(w.len / 2.0 - 0.15);
+        let mid = t.clamp(half + 0.1, (w.len - half - 0.1).max(half + 0.1));
+        if half > 1.2 && dice.chance(0.34) && room_before(map, bl, w, (mid - half, mid + half), 1.9) {
+            porch_span = Some((i, (mid - half, mid + half)));
         }
-        // Through villages the county roads keep only a worn centre line.
-        Secondary | Tertiary if r.village => m.dashes(piece, 0.0, 0.1, 2.0, 8.0, layer::MARK, srgb(156, 156, 150)),
-        Primary | Secondary => {
-            if r.oneway {
-                m.dashes(piece, 0.0, 0.15, 3.0, 9.0, layer::MARK, white);
-            } else {
-                m.dashes(piece, 0.0, 0.15, 1000.0, 1000.0, layer::MARK, white);
-            }
-            for off in [-r.width / 2.0 + 0.35, r.width / 2.0 - 0.35] {
-                m.dashes(piece, off, 0.13, 1000.0, 1000.0, layer::MARK, white);
-            }
+        if two && storey > 2.7 && half > 1.2 && dice.chance(if porch_span.is_some() { 0.2 } else { 0.4 }) && porch_span.is_none() && room_before(map, bl, w, (mid - half, mid + half), 1.1) {
+            balcony_span = Some((i, (mid - half, mid + half)));
         }
-        Tertiary => m.dashes(piece, 0.0, 0.13, 3.0, 9.0, layer::MARK, white),
-        _ => {}
     }
+
+    let small = footprint_of(bl) < 110.0;
+    for (i, w) in walls.iter().enumerate() {
+        let mut bays = ((w.len - 0.7) / 3.0).floor().max(0.0) as i32;
+        // Side walls often have fewer windows, small houses sometimes none.
+        if Some(i) != front && dice.chance(if small { 0.45 } else { 0.18 }) {
+            bays = if small { 0 } else { bays / 2 };
+        }
+        if bays == 0 && w.len > 2.6 && Some(i) == front {
+            bays = 1;
+        }
+        for floor in 0..floors {
+            let y = floor as f32 * storey + 1.05;
+            for k in 0..bays {
+                let t = w.len * (k as f32 + 0.5) / bays as f32;
+                let mut size = Vec2::new(if w.len / bays as f32 > 3.4 && dice.chance(0.4) { 1.7 } else { 1.15 }, 1.35f32.min(storey - 1.45));
+                let mut sill = y;
+                if floor == 0 && Some(i) == front && door_t.is_some_and(|d| (d - t).abs() < size.x / 2.0 + 0.85) {
+                    continue;
+                }
+                // A French window onto the balcony.
+                if floor == 1 && balcony_span.is_some_and(|(j, s)| j == i && t > s.0 + 0.3 && t < s.1 - 0.3) {
+                    sill = storey + 0.18;
+                    size = Vec2::new(1.25, (storey - 0.5).min(2.2));
+                }
+                // Shutters need wall beside the window.
+                let tight = w.len / (bays as f32) < size.x * 2.0 + 0.5 || sill != y;
+                let j = if tight && joinery.shutters == Shutters::Hinged { Joinery { shutters: Shutters::None, ..joinery } } else { joinery };
+                window(tiles, c, w, t, sill, size, &j, dice);
+            }
+        }
+    }
+    if let (Some(i), Some(t)) = (front, door_t) {
+        let w = &walls[i];
+        let leaf = pick(&DOORS, dice.seed >> 50);
+        door(tiles, c, w, t, shade(frame, 0.95), leaf, dice);
+        if porch_span.is_none() && balcony_span.is_none() {
+            // A little canopy over the step.
+            let roof_b = tiles.at(c, Layer::Roof);
+            roof_face(roof_b, [w.at(t - 0.95, 2.74, 0.95), w.at(t + 0.95, 2.74, 0.95), w.at(t + 0.95, 3.0, 0.02), w.at(t - 0.95, 3.0, 0.02)], roof.tiles);
+            for s in [-0.85, 0.85] {
+                beam(tiles.at(c, Layer::Trim), w.at(t + s, 2.3, 0.04), w.at(t + s, 2.72, 0.85), 0.04, roof.trim);
+            }
+        }
+        doors.push(Doorway { at: w.a + w.along * t + w.out * 0.9, out: w.out, width: 1.2 });
+    }
+    if let Some((i, span)) = porch_span {
+        porch(tiles, c, &walls[i], span, 1.9, &roof);
+    }
+    if let Some((i, span)) = balcony_span {
+        let solid = dice.chance(0.35).then(|| shade(colour, 0.95));
+        let rail = [srgb(52, 54, 58), srgb(210, 210, 206), brown][dice.index(3)];
+        balcony(tiles, c, &walls[i], span, storey + 0.12, solid, rail);
+    }
+    // Downpipes at two corners.
+    for w in walls.iter().step_by(2).take(2) {
+        w.panel(tiles.at(c, Layer::Trim), (0.1, 0.19), (0.2, h - 0.05), 0.09, srgb(104, 106, 110));
+    }
+
+    let f = frame_of(ring);
+    if f.fill > 0.82 && ring.len() <= 10 && f.half.x < 16.0 {
+        let shape = rect_roof(tiles, f, h, &roof);
+        let n = if dice.chance(0.72) { 1 + dice.chance(0.3) as i32 } else { 0 };
+        for k in 0..n {
+            let along = shape.ridge.max(shape.a * 0.35) * 0.7;
+            let x = if k == 0 { dice.range(-along, 0.0) } else { dice.range(0.2, along.max(0.3)) };
+            let z = dice.range(0.15, 0.45) * shape.b * if dice.chance(0.5) { 1.0 } else { -1.0 };
+            let brick = dice.chance(0.55);
+            chimney(tiles, &shape, x, z, brick);
+        }
+        if dice.chance(0.09) {
+            solar_panels(tiles, &shape, dice);
+        }
+    } else if f.half.x < 22.0 && rim_roof(tiles, ring, h, &roof) {
+        // L-shaped houses get a chimney too.
+        let p = c + (ring[0] - c) * 0.3;
+        if point_in_polygon(p, ring) {
+            obox(tiles.at(c, Layer::Brick), p, f.u, Vec2::new(0.28, 0.23), (h, h + 2.4), srgb(176, 106, 82));
+        }
+    } else {
+        flat_roof(tiles, ring, h, colour);
+    }
+}
+
+fn footprint_of(bl: &Building) -> f32 {
+    signed_area(&bl.ring).abs()
+}
+
+/// Garages, sheds and summer kitchens: brick, render or boards under a shallow tin or tile roof.
+fn outbuilding(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &mut Vec<Doorway>) {
+    let ring = &bl.ring;
+    let c = centroid(ring);
+    let h = bl.height.clamp(2.2, 3.4) + dice.f() * 0.12;
+    let walls = walls_of(ring, dice.f() * 0.03);
+    let (layer, colour) = match dice.index(6) {
+        0 => (Layer::Brick, srgb(178, 116, 90)),
+        1 => (Layer::Boards, srgb(140, 108, 76)),
+        2 => (Layer::Boards, srgb(150, 146, 138)),
+        _ => (Layer::Wall, pick(&RENDER, dice.seed >> 12)),
+    };
+    raise_walls(tiles, c, &walls, (0.0, h), colour, layer);
+    // The garage door looks at the street when the street is close.
+    let road = map.nearest_road(c, 26.0);
+    if let Some(i) = front_wall(map, &walls, c) {
+        let w = &walls[i];
+        let garage = road.is_some() && w.len > 2.9 && dice.chance(0.7);
+        let trim = tiles.at(c, Layer::Trim);
+        if garage {
+            let half = (w.len / 2.0 - 0.3).min(1.45);
+            let (t, top) = (w.len / 2.0, (h - 0.3).min(2.35));
+            let paint = [srgb(214, 212, 206), srgb(112, 80, 56), srgb(86, 90, 96), srgb(150, 60, 48)][dice.index(4)];
+            w.panel(trim, (t - half - 0.1, t + half + 0.1), (0.0, top + 0.1), 0.03, shade(paint, 0.65));
+            w.panel(trim, (t - half, t + half), (0.03, top), 0.045, paint);
+            let mut y = 0.45;
+            while y < top - 0.1 {
+                w.panel(trim, (t - half, t + half), (y, y + 0.03), 0.052, shade(paint, 0.7));
+                y += 0.46;
+            }
+            doors.push(Doorway { at: w.a + w.along * t, out: w.out, width: 2.8 });
+        } else {
+            let t = w.len * dice.range(0.3, 0.7);
+            let paint = pick(&DOORS, dice.seed >> 22);
+            w.panel(trim, (t - 0.48, t + 0.48), (0.0, 2.05f32.min(h - 0.15)), 0.04, paint);
+            if w.len > 4.2 {
+                let joinery = Joinery { frame: srgb(190, 186, 176), shutter: paint, shutters: Shutters::None };
+                let t2 = if t > w.len / 2.0 { t - 1.6 } else { t + 1.6 };
+                window(tiles, c, w, t2, 1.15, Vec2::new(0.8, 0.7), &joinery, dice);
+            }
+        }
+    }
+    let tin = [srgb(128, 120, 112), srgb(150, 92, 66), srgb(164, 80, 54), srgb(104, 108, 112), srgb(114, 72, 56)][dice.index(5)];
+    let f = frame_of(ring);
+    let style = RoofStyle { tiles: tin, trim: srgb(120, 100, 82), wall: colour, pitch: dice.range(0.25, 0.5), max_rise: 1.6, overhang: 0.25, gable: dice.chance(0.75) };
+    if f.fill > 0.82 && ring.len() <= 8 {
+        rect_roof(tiles, f, h, &style);
+    } else if !rim_roof(tiles, ring, h, &style) {
+        flat_roof(tiles, ring, h, colour);
+    }
+}
+
+/// Shops, the school, farm halls and other big buildings: rows of windows, wide doors and a
+/// low roof.
+fn hall(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice) {
+    let ring = &bl.ring;
+    let c = centroid(ring);
+    let industrial = bl.kind == BuildingKind::Industrial;
+    let h = bl.height.clamp(3.6, 9.0) + dice.f() * 0.1;
+    let walls = walls_of(ring, dice.f() * 0.04);
+    let colour = if industrial { [srgb(188, 188, 182), srgb(166, 174, 180), srgb(196, 188, 170)][dice.index(3)] } else { pick(&RENDER, dice.seed >> 8) };
+    raise_walls(tiles, c, &walls, (0.0, h), colour, if industrial { Layer::Boards } else { Layer::Wall });
+    let joinery = Joinery { frame: srgb(228, 226, 220), shutter: colour, shutters: Shutters::None };
+    let floors = ((h - 0.3) / 3.0).floor().max(1.0) as i32;
+    let front = front_wall(map, &walls, c);
+    for (i, w) in walls.iter().enumerate() {
+        w.panel(tiles.at(c, Layer::Wall), (-0.02, w.len + 0.02), (0.0, 0.5), 0.025, srgb(112, 108, 100));
+        if industrial {
+            if Some(i) == front && w.len > 6.0 {
+                let trim = tiles.at(c, Layer::Trim);
+                w.panel(trim, (w.len / 2.0 - 2.0, w.len / 2.0 + 2.0), (0.0, (h - 0.6).min(3.6)), 0.04, srgb(98, 106, 116));
+            }
+            continue;
+        }
+        let bays = ((w.len - 1.0) / 3.2).floor().max(0.0) as i32;
+        for floor in 0..floors {
+            for k in 0..bays {
+                let t = w.len * (k as f32 + 0.5) / bays as f32;
+                if floor == 0 && Some(i) == front && (t - w.len / 2.0).abs() < 1.8 {
+                    continue;
+                }
+                window(tiles, c, w, t, floor as f32 * 3.0 + 1.1, Vec2::new(1.5, 1.5f32.min(h - 1.5)), &joinery, dice);
+            }
+        }
+        if Some(i) == front && w.len > 3.0 {
+            door(tiles, c, w, w.len / 2.0, joinery.frame, srgb(74, 80, 90), dice);
+        }
+    }
+    let f = frame_of(ring);
+    let style = RoofStyle { tiles: if industrial { srgb(120, 124, 130) } else { pick(&TILES, dice.seed >> 40) }, trim: srgb(214, 210, 200), wall: colour, pitch: 0.4, max_rise: 2.6, overhang: 0.4, gable: industrial };
+    if h < 7.5 && f.fill > 0.82 && ring.len() <= 10 && f.half.x < 30.0 {
+        rect_roof(tiles, f, h, &style);
+    } else if h >= 7.5 || !rim_roof(tiles, ring, h, &style) {
+        flat_roof(tiles, ring, h, colour);
+    }
+}
+
+/// A village church: white nave with tall arched windows under a steep roof, and a tower with
+/// a pointed spire and a cross at one end.
+fn church(tiles: &mut Tiles, bl: &Building, dice: &mut Dice) {
+    let ring = &bl.ring;
+    let c = centroid(ring);
+    let h = bl.height.clamp(6.0, 10.0);
+    let walls = walls_of(ring, 0.03);
+    let colour = [srgb(240, 232, 214), srgb(238, 238, 232), srgb(232, 214, 168)][dice.index(3)];
+    let stone = srgb(208, 202, 190);
+    raise_walls(tiles, c, &walls, (0.0, h), colour, Layer::Wall);
+    let arched = |tiles: &mut Tiles, w: &Wall, t: f32, y: (f32, f32), half: f32| {
+        let trim = tiles.at(c, Layer::Trim);
+        w.panel(trim, (t - half - 0.14, t + half + 0.14), (y.0 - 0.14, y.1), 0.04, stone);
+        face3(trim, [w.at(t - half - 0.14, y.1, 0.04), w.at(t + half + 0.14, y.1, 0.04), w.at(t, y.1 + half * 1.5, 0.04)], stone, [[0.0; 2]; 3], v3(w.out, 0.0));
+        let glass = tiles.at(c, Layer::Glass);
+        w.panel(glass, (t - half, t + half), y, 0.06, srgb(72, 80, 104));
+        face3(glass, [w.at(t - half, y.1, 0.06), w.at(t + half, y.1, 0.06), w.at(t, y.1 + half * 1.15, 0.06)], srgb(72, 80, 104), [[0.0; 2]; 3], v3(w.out, 0.0));
+    };
+    for w in &walls {
+        w.panel(tiles.at(c, Layer::Wall), (-0.02, w.len + 0.02), (0.0, 0.7), 0.03, srgb(150, 142, 128));
+        let bays = ((w.len - 1.0) / 3.4).floor().max(0.0) as i32;
+        for k in 0..bays {
+            arched(tiles, w, w.len * (k as f32 + 0.5) / bays as f32, (2.1, h - 2.0), 0.55);
+        }
+    }
+    let f = frame_of(ring);
+    let tiled = [srgb(150, 70, 46), srgb(92, 92, 98), srgb(112, 70, 54)][dice.index(3)];
+    let style = RoofStyle { tiles: tiled, trim: stone, wall: colour, pitch: 0.95, max_rise: 5.5, overhang: 0.35, gable: true };
+    let (u, half) = (f.u, f.half);
+    let side = (half.y * 0.75).clamp(1.6, 2.6);
+    let tower = f.mid + u * (half.x - side * 0.7);
+    let mut ridge = h + 2.5;
+    if f.fill > 0.9 && half.x < 30.0 {
+        ridge = rect_roof(tiles, f, h, &style).top;
+    } else if !rim_roof(tiles, ring, h, &style) {
+        flat_roof(tiles, ring, h, colour);
+    }
+    let top = ridge + 4.5;
+    obox(tiles.at(c, Layer::Wall), tower, u, Vec2::splat(side), (0.0, top), colour);
+    obox(tiles.at(c, Layer::Wall), tower, u, Vec2::splat(side + 0.2), (top, top + 0.3), stone);
+    let corners = [tower - u * side - u.perp() * side, tower + u * side - u.perp() * side, tower + u * side + u.perp() * side, tower - u * side + u.perp() * side];
+    for i in 0..4 {
+        let (a, b) = (corners[i], corners[(i + 1) % 4]);
+        let along = (b - a).normalize_or_zero();
+        let out = ((a + b) / 2.0 - tower).normalize_or_zero();
+        let w = Wall { a, along, out, len: a.distance(b) };
+        arched(tiles, &w, w.len / 2.0, (top - 2.6, top - 1.3), 0.45);
+    }
+    let spire = tiles.at(c, Layer::Roof);
+    let apex = v3(tower, top + 6.5);
+    for i in 0..4 {
+        let (a, b) = (v3(corners[i], top + 0.3), v3(corners[(i + 1) % 4], top + 0.3));
+        let out = (a + b) / 2.0 - v3(tower, top);
+        face3(spire, [a, b, apex], shade(tiled, 0.9), [[0.0, 0.0], [side, 0.0], [side / 2.0, -2.8]], out);
+    }
+    let gold = srgb(222, 184, 80);
+    let trim = tiles.at(c, Layer::Trim);
+    beam(trim, apex - Vec3::Y * 0.1, apex + Vec3::Y * 1.3, 0.06, gold);
+    beam(trim, apex + Vec3::new(u.y, 0.0, -u.x) * 0.38 + Vec3::Y * 0.9, apex - Vec3::new(u.y, 0.0, -u.x) * 0.38 + Vec3::Y * 0.9, 0.05, gold);
+}
+
+// ---------------------------------------------------------------- odds and ends
+
+fn traffic_light(tiles: &mut Tiles, p: Vec2) {
+    let b = tiles.at(p, Layer::Trim);
+    obox(b, p, Vec2::X, Vec2::splat(0.07), (0.0, 4.2), srgb(60, 62, 64));
+    obox(b, p, Vec2::X, Vec2::splat(0.18), (3.5, 4.5), srgb(30, 30, 30));
 }
 
 /// A speed table (red, with a zebra crossing and white triangles on its ramps) or a plain
@@ -879,7 +2159,7 @@ fn grey(v: f32) -> [f32; 3] {
     [v; 3]
 }
 
-/// Mottled grass: broad patches, some yellower and drier, with blade-sized speckle. 32 m.
+/// Mottled grass: broad patches, some yellower and drier, with blade-sized speckle. 24 m.
 fn grass_texture() -> Image {
     tiled_texture(256, 256, |x, y| {
         let (fx, fy) = (x as f32 / 256.0, y as f32 / 256.0);
@@ -946,170 +2226,39 @@ fn roof_texture() -> Image {
     })
 }
 
-/// Dark glass with a soft reflection, brighter toward one corner.
-fn pane(fx: f32, fy: f32) -> [f32; 3] {
-    let glint = ((0.9 - fx - fy * 0.7) * 60.0).clamp(0.0, 34.0);
-    [62.0 + glint, 76.0 + glint, 94.0 + glint]
+/// Brickwork: courses with mortar joints, brick by brick a little different. 1.2 m square.
+fn brick_texture() -> Image {
+    tiled_texture(128, 128, |x, y| {
+        let course = y / 8;
+        let shift = (course % 2) * 10;
+        let brick = (x + shift) / 21;
+        let mortar = y % 8 == 0 || (x + shift) % 21 == 0;
+        if mortar {
+            [250.0, 244.0, 232.0]
+        } else {
+            grey(210.0 + (hf((brick as u64) << 8 | course as u64) - 0.5) * 64.0 + grain(x, y, 111) * 26.0)
+        }
+    })
 }
 
-/// Is (fx, fy) inside the box `x0..x1`, `y0..y1`?
-fn inside(fx: f32, fy: f32, x0: f32, x1: f32, y0: f32, y1: f32) -> bool {
-    fx >= x0 && fx < x1 && fy >= y0 && fy < y1
+/// Upright boards or ribbed sheet.
+fn boards_texture() -> Image {
+    tiled_texture(128, 128, |x, y| {
+        let board = x / 16;
+        let v = 228.0 + (hf(board as u64 + 90) - 0.5) * 40.0 + grain(x, y, 121) * 18.0;
+        grey(if x % 16 == 0 { 150.0 } else if x % 16 == 1 { 252.0 } else { v })
+    })
 }
 
-/// A village house bay: one window with a white frame, a cross bar and a sill.
-fn house_texture() -> Image {
+/// Leaves: clusters of light and shadow.
+fn leaf_texture() -> Image {
     tiled_texture(128, 128, |x, y| {
         let (fx, fy) = (x as f32 / 128.0, y as f32 / 128.0);
-        if inside(fx, fy, 0.34, 0.66, 0.28, 0.68) {
-            if (fx - 0.5).abs() < 0.012 || (fy - 0.40).abs() < 0.012 { grey(232.0) } else { pane(fx * 2.0 - 0.5, fy) }
-        } else if inside(fx, fy, 0.31, 0.69, 0.25, 0.71) {
-            grey(236.0)
-        } else if inside(fx, fy, 0.30, 0.70, 0.71, 0.745) {
-            grey(176.0)
-        } else {
-            grey(250.0 + grain(x, y, 81) * 10.0)
-        }
+        let clumps = noise(fx, fy, 9, 131) - 0.5;
+        let leaves = noise(fx, fy, 34, 132) - 0.5;
+        let v = 224.0 + clumps * 56.0 + leaves * 70.0 + grain(x, y, 133) * 30.0;
+        [v + (noise(fx, fy, 6, 134) - 0.5) * 30.0, v, v - 8.0]
     })
-}
-
-/// Two bays of a prefab block: a balcony with its door and parapet, then a window, between
-/// the joints of the concrete panels.
-fn block_texture() -> Image {
-    tiled_texture(256, 128, |x, y| {
-        let (fx, fy) = (x as f32 / 128.0, y as f32 / 128.0);
-        let wall = grey(244.0 + grain(x, y, 91) * 16.0);
-        if fy < 0.035 || !(0.012..1.988).contains(&fx) || (fx - 1.0).abs() < 0.012 {
-            return grey(178.0);
-        }
-        if fx < 1.0 {
-            if inside(fx, fy, 0.08, 0.92, 0.58, 0.97) {
-                // Parapet: painted sheet with a rail on top, a slab underneath.
-                let rib = if (x % 12) < 2 { -22.0 } else { 0.0 };
-                if fy < 0.62 || fy > 0.93 { grey(150.0) } else { grey(206.0 + rib) }
-            } else if inside(fx, fy, 0.12, 0.88, 0.16, 0.58) {
-                if (fx - 0.40).abs() < 0.012 || (fx - 0.64).abs() < 0.012 { grey(214.0) } else { pane(fx, fy) }
-            } else if inside(fx, fy, 0.08, 0.92, 0.10, 0.58) {
-                // The shade inside the loggia.
-                grey(128.0)
-            } else {
-                wall
-            }
-        } else {
-            let fx = fx - 1.0;
-            if inside(fx, fy, 0.24, 0.76, 0.28, 0.72) {
-                if (fx - 0.5).abs() < 0.015 { grey(220.0) } else { pane(fx, fy) }
-            } else if inside(fx, fy, 0.22, 0.78, 0.25, 0.76) {
-                grey(222.0)
-            } else {
-                wall
-            }
-        }
-    })
-}
-
-/// An old-town bay: a tall window in a pale stone surround with a lintel, and a cornice at
-/// each floor.
-fn old_texture() -> Image {
-    tiled_texture(128, 128, |x, y| {
-        let (fx, fy) = (x as f32 / 128.0, y as f32 / 128.0);
-        if fy < 0.045 {
-            grey(255.0)
-        } else if fy < 0.075 {
-            grey(186.0)
-        } else if inside(fx, fy, 0.34, 0.66, 0.26, 0.80) {
-            if (fx - 0.5).abs() < 0.014 || (fy - 0.42).abs() < 0.012 { grey(214.0) } else { pane(fx * 2.0 - 0.5, fy) }
-        } else if inside(fx, fy, 0.28, 0.72, 0.17, 0.215) || inside(fx, fy, 0.28, 0.72, 0.81, 0.85) {
-            grey(255.0)
-        } else if inside(fx, fy, 0.29, 0.71, 0.215, 0.81) {
-            grey(250.0)
-        } else {
-            grey(226.0 + grain(x, y, 101) * 14.0)
-        }
-    })
-}
-
-/// A curtain wall: panes in thin mullions with a darker band at each floor.
-fn glass_texture() -> Image {
-    tiled_texture(128, 128, |x, y| {
-        let (fx, fy) = (x as f32 / 128.0, y as f32 / 128.0);
-        if x % 43 < 2 {
-            grey(238.0)
-        } else if fy < 0.2 {
-            grey(if fy < 0.025 { 238.0 } else { 118.0 })
-        } else {
-            let sky = 150.0 + 70.0 * (1.0 - fy) + 24.0 * hf((x / 43) as u64 + 3) + if (fx + fy * 0.6) % 0.9 < 0.18 { 26.0 } else { 0.0 };
-            grey(sky)
-        }
-    })
-}
-
-/// Extra trees: OSM maps only a few. Parks and forests get filled; streets get lined.
-fn planted_trees(map: &Map) -> Vec<Vec2> {
-    let mut out = map.trees.clone();
-    let blocked = |p: Vec2| map.road_at(p).is_some() || map.buildings_near(p).any(|b| p.cmpge(b.min - 1.5).all() && p.cmple(b.max + 1.5).all() && point_in_polygon(p, &b.ring));
-    let mut seed = 1u64;
-    for l in &map.land {
-        let spacing = match l.kind {
-            LandKind::Forest => 9.0,
-            LandKind::Grass | LandKind::Cemetery => 22.0,
-            LandKind::Orchard => 8.0,
-            _ => continue,
-        };
-        let (mut min, mut max) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-        for p in &l.ring {
-            min = min.min(*p);
-            max = max.max(*p);
-        }
-        let area = (max - min).x * (max - min).y;
-        if area > 4.0e6 {
-            continue; // huge forests are only drawn as ground; trees there would be too many
-        }
-        let mut y = min.y;
-        while y < max.y {
-            let mut x = min.x;
-            while x < max.x {
-                seed += 1;
-                let p = Vec2::new(x + (hf(seed) - 0.5) * spacing * 0.8, y + (hf(seed ^ 77) - 0.5) * spacing * 0.8);
-                if point_in_polygon(p, &l.ring) && !blocked(p) {
-                    out.push(p);
-                }
-                x += spacing;
-            }
-            y += spacing;
-        }
-    }
-    // Street trees along the city's main and side streets.
-    for r in &map.roads {
-        if !matches!(r.kind, RoadKind::Primary | RoadKind::Secondary | RoadKind::Tertiary | RoadKind::Residential) || r.dirt {
-            continue;
-        }
-        let mut t = 0.0;
-        for s in r.pts.windows(2) {
-            let len = s[0].distance(s[1]);
-            let d = (s[1] - s[0]).normalize_or_zero();
-            while t < len {
-                seed += 1;
-                for side in [-1.0, 1.0] {
-                    if hf(seed ^ side as u64) < 0.45 {
-                        continue;
-                    }
-                    // Village trees are fewer and stand back in the yards, behind the fences.
-                    if r.village && hf(seed ^ side as u64 ^ 0x51) < 0.6 {
-                        continue;
-                    }
-                    let back = if r.village { 4.4 + 3.0 * hf(seed ^ side as u64 ^ 0x9A) } else { 2.6 };
-                    let p = s[0] + d * t + d.perp() * side * (r.width / 2.0 + back);
-                    if !blocked(p) {
-                        out.push(p);
-                    }
-                }
-                t += 13.0 + 6.0 * hf(seed);
-            }
-            t -= len;
-        }
-    }
-    out
 }
 
 #[derive(Resource)]
@@ -1122,81 +2271,85 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
     let map = &map.0;
     let mut tiles = Tiles::default();
 
-    // A wide field under everything.
-    let pad = 3000.0;
+    // A wide meadow under everything.
+    let pad = 2200.0;
     let base = base_ground(map.min - pad, map.max + pad);
+    let taken = Taken::new(map);
+    let hedges = countryside(&mut tiles, map, &taken);
 
     for (i, l) in map.land.iter().enumerate() {
-        let c = centroid(&l.ring);
-        let col = land_color(l.kind, hash(i as u64));
+        // Mapped farmland is laid out in strips like the rest of the countryside.
         if l.kind == LandKind::Farmland {
-            // Crop rows run along the field's longest side.
-            let n = l.ring.len();
-            let side = (0..n).map(|i| l.ring[(i + 1) % n] - l.ring[i]).max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
-            let u = side.unwrap_or(Vec2::X).normalize_or(Vec2::X);
-            let s = Layer::Field.scale();
-            tiles.at(c, Layer::Field).flat_uv(&l.ring, land_y(l.kind), col, |p| [p.dot(u) / s, p.dot(u.perp()) / s]);
-        } else {
-            tiles.at(c, Layer::Ground).flat(&l.ring, land_y(l.kind), col);
+            continue;
         }
+        tiles.at(centroid(&l.ring), Layer::Ground).flat(&l.ring, land_y(l.kind), land_color(l.kind, hash(i as u64)));
     }
-    let water_col = srgb(58, 92, 112);
+    let water_col = srgb(62, 88, 92);
     for ring in &map.water {
         tiles.at(centroid(ring), Layer::Water).flat(ring, layer::WATER, water_col);
     }
     for (w, pts) in &map.rivers {
-        if *w >= 2.0 {
-            let c = pts[pts.len() / 2];
-            // Banks first, then water: ditches read as dark lines.
-            tiles.at(c, Layer::Water).strip(pts, *w, layer::WATER - 0.01, water_col);
+        let c = pts[pts.len() / 2];
+        if !crate::map::dist_to_line(c, pts).is_finite() {
+            continue;
         }
+        // Grassy banks, then water; narrow ditches are dry and weedy.
+        tiles.at(c, Layer::Ground).ragged(pts, *w + 2.4, 0.4, 0.075, srgb(100, 126, 54), 0.14);
+        if *w >= 4.0 {
+            tiles.at(c, Layer::Water).strip(pts, *w, layer::WATER - 0.01, water_col);
+        } else {
+            tiles.at(c, Layer::Ground).ragged(pts, *w, 0.25, 0.082, srgb(70, 76, 42), 0.1);
+        }
+        let b = tiles.at(c, Layer::Tuft);
+        along_line(pts, 1.7, |p, d, s| {
+            for side in [-1.0f32, 1.0] {
+                let s = s ^ if side > 0.0 { 0x3333 } else { 0 };
+                if hf(s) < 0.4 {
+                    let q = p + d.perp() * side * (*w / 2.0 + 0.2 + 0.8 * hf(s ^ 1));
+                    if map.road_at(q).is_none() {
+                        clump(b, q, 0.35 + 0.5 * hf(s ^ 2), 0.35, if hf(s ^ 3) < 0.6 { srgb(112, 132, 60) } else { srgb(170, 154, 96) }, s);
+                    }
+                }
+            }
+        });
     }
 
     for r in &map.roads {
-        let col = road_color(r);
-        let y = road_y(r);
         // Long roads are split so each piece lands in the tile it crosses.
-        for piece in r.pts.chunks(8).enumerate().map(|(i, c)| {
+        for (i, chunk) in r.pts.chunks(8).enumerate() {
             let start = i * 8;
-            let end = (start + c.len() + 1).min(r.pts.len());
-            &r.pts[start..end]
-        }) {
-            if piece.len() < 2 {
-                continue;
-            }
-            let c = piece[piece.len() / 2];
-            match r.kind {
-                RoadKind::Rail => {
-                    let b = tiles.at(c, Layer::Road);
-                    b.strip(piece, r.width, y, col);
-                    let m = tiles.at(c, Layer::Mark);
-                    for off in [-0.72, 0.72] {
-                        m.dashes(piece, off, 0.1, 1000.0, 1000.0, y + 0.06, srgb(150, 150, 155));
-                    }
-                }
-                RoadKind::Tram => {
-                    let m = tiles.at(c, Layer::Mark);
-                    for off in [-0.72, 0.72] {
-                        m.dashes(piece, off, 0.1, 1000.0, 1000.0, layer::MARK + 0.01, srgb(140, 140, 146));
-                    }
-                }
-                _ => street(&mut tiles, c, r, piece, col, y),
+            let piece = &r.pts[start..(start + chunk.len() + 1).min(r.pts.len())];
+            if piece.len() >= 2 {
+                street(&mut tiles, piece[piece.len() / 2], r, piece);
             }
         }
+        roadside(&mut tiles, map, r);
     }
     for b in &map.bumps {
         speed_bump(tiles.at(b.pos, Layer::Mark), b);
     }
 
+    let mut doors = Vec::new();
     for (i, bl) in map.buildings.iter().enumerate() {
-        building(&mut tiles, map, bl, hash(i as u64 ^ 0xB1D));
+        let seed = hash(i as u64 ^ 0xB1D);
+        building(&mut tiles, map, bl, seed, &mut doors);
+        if use_of(bl, footprint_of(bl)) == Use::House {
+            yard(&mut tiles, map, bl, hash(seed ^ 0x9A6D));
+        }
     }
-    let trees = planted_trees(map);
-    for (i, p) in trees.iter().enumerate() {
-        tree(tiles.at(*p, Layer::Tree), *p, hash(i as u64 ^ 0x7EE));
+    for (i, d) in doors.iter().enumerate() {
+        driveway(&mut tiles, map, d, hash(i as u64 ^ 0xD81));
+    }
+    home_drive(&mut tiles, map);
+    graves(&mut tiles, map);
+    let balls = Balls { coarse: ball(false), fine: ball(true) };
+    let mut trees = planted_trees(map);
+    trees.extend(hedges);
+    for (i, t) in trees.iter().enumerate() {
+        plant(&mut tiles, &balls, t, hash(i as u64 ^ 0x7EE));
     }
     for p in &map.signals {
-        traffic_light(tiles.at(*p, Layer::Tree), *p);
+        traffic_light(&mut tiles, *p);
     }
 
     let mut surface = |tex: Option<Image>, rough: f32, reflectance: f32| {
@@ -1204,6 +2357,7 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         mats.add(StandardMaterial { base_color: Color::WHITE, base_color_texture, perceptual_roughness: rough, reflectance, cull_mode: None, ..default() })
     };
     let ground_mat = surface(Some(grass_texture()), 0.95, 0.2);
+    let plain = surface(None, 0.85, 0.3);
     let materials: HashMap<Layer, Handle<StandardMaterial>> = HashMap::from([
         (Layer::Ground, ground_mat.clone()),
         (Layer::Field, surface(Some(field_texture()), 0.95, 0.2)),
@@ -1212,23 +2366,25 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         (Layer::Gravel, surface(Some(gravel_texture()), 0.95, 0.2)),
         (Layer::Road, surface(Some(asphalt_texture()), 0.85, 0.3)),
         (Layer::Mark, surface(None, 0.7, 0.5)),
-        (Layer::Plain, surface(Some(plaster_texture()), 0.9, 0.3)),
-        (Layer::House, surface(Some(house_texture()), 0.9, 0.3)),
-        (Layer::Block, surface(Some(block_texture()), 0.9, 0.3)),
-        (Layer::Old, surface(Some(old_texture()), 0.9, 0.3)),
-        (Layer::Glass, surface(Some(glass_texture()), 0.25, 0.6)),
-        (Layer::Roof, surface(Some(roof_texture()), 0.8, 0.25)),
-        (Layer::Tree, surface(None, 0.9, 0.5)),
+        (Layer::Tuft, surface(None, 0.95, 0.15)),
+        (Layer::Wall, surface(Some(plaster_texture()), 0.9, 0.3)),
+        (Layer::Brick, surface(Some(brick_texture()), 0.9, 0.25)),
+        (Layer::Boards, surface(Some(boards_texture()), 0.85, 0.3)),
+        (Layer::Trim, plain.clone()),
+        (Layer::Glass, surface(None, 0.08, 0.85)),
+        (Layer::Roof, surface(Some(roof_texture()), 0.72, 0.3)),
+        (Layer::Tree, surface(Some(leaf_texture()), 0.95, 0.18)),
+        (Layer::Wood, plain),
     ]);
 
     if let Some(m) = base.mesh() {
-        commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(ground_mat.clone()), NotShadowCaster));
+        commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(ground_mat), NotShadowCaster));
     }
     let count = tiles.map.len();
     for ((_, layer), b) in tiles.map {
         let Some(mesh) = b.mesh() else { continue };
         let mut e = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(materials[&layer].clone())));
-        if matches!(layer, Layer::Ground | Layer::Field | Layer::Water | Layer::Paving | Layer::Gravel | Layer::Road | Layer::Mark) {
+        if !layer.casts_shadow() {
             e.insert(NotShadowCaster);
         }
     }

@@ -1,5 +1,7 @@
 """Turns the OpenStreetMap downloads in data/osm/ into assets/map.bin, the game's map.
 
+The map is cropped to Mosnita Veche and its surroundings (BBOX), all of it countryside.
+
 Coordinates become metres on a flat plane: x east, z south (Bevy's -z is north), centred
 between Timisoara and Mosnita Veche. Map data (c) OpenStreetMap contributors, ODbL.
 
@@ -14,20 +16,79 @@ OUT = os.path.join(ROOT, "assets", "map.bin")
 LAT0, LON0 = 45.75, 21.265
 KX = math.cos(math.radians(LAT0)) * 111320.0
 KZ = 110540.0
-CENTRE = (45.7575, 21.2290)  # Piata Unirii: the old town
+# South, west, north, east: Mosnita Veche, the edge of Mosnita Noua and the fields around.
+BBOX = (45.715, 21.290, 45.760, 21.370)
+HOME = (0.0, 0.0)  # kept clear of generated buildings
 
 
 def proj(lat, lon):
     return ((lon - LON0) * KX, -(lat - LAT0) * KZ)
 
 
-UNIRII = proj(45.7577, 21.2291)
+X0, Z1 = proj(BBOX[0], BBOX[1])
+X1, Z0 = proj(BBOX[2], BBOX[3])
 
 
-def is_village(x, z, villages):
-    """Village or city? Keep in step with village_rule() in src/map.rs."""
-    d = math.hypot(x - UNIRII[0], z - UNIRII[1])
-    return d > 4900 or (d > 3800 and any(math.hypot(x - vx, z - vz) < 1800 for vx, vz in villages))
+def inside(p):
+    return X0 <= p[0] <= X1 and Z0 <= p[1] <= Z1
+
+
+def clip_line(pts):
+    """The pieces of a polyline that lie inside the crop box."""
+    pieces, cur = [], []
+    for a, b in zip(pts, pts[1:]):
+        t0, t1 = 0.0, 1.0
+        dx, dz = b[0] - a[0], b[1] - a[1]
+        for d, q in ((-dx, a[0] - X0), (dx, X1 - a[0]), (-dz, a[1] - Z0), (dz, Z1 - a[1])):
+            if d == 0:
+                if q < 0:
+                    t0 = 2.0
+            elif d < 0:
+                t0 = max(t0, q / d)
+            else:
+                t1 = min(t1, q / d)
+        if t0 > t1:
+            continue
+        s = (a[0] + dx * t0, a[1] + dz * t0) if t0 > 0 else a
+        e = (a[0] + dx * t1, a[1] + dz * t1) if t1 < 1 else b
+        if cur and not close(cur[-1], s):
+            pieces.append(cur)
+            cur = []
+        if not cur:
+            cur = [s]
+        cur.append(e)
+    if cur:
+        pieces.append(cur)
+    return pieces
+
+
+def clip_ring(ring):
+    """A polygon cut down to the crop box (Sutherland-Hodgman). Empty if nothing is left."""
+    for axis, limit, keep_above in ((0, X0, True), (0, X1, False), (1, Z0, True), (1, Z1, False)):
+        out = []
+        for i, b in enumerate(ring):
+            a = ring[i - 1]
+            ia = a[axis] >= limit if keep_above else a[axis] <= limit
+            ib = b[axis] >= limit if keep_above else b[axis] <= limit
+            if ia != ib:
+                t = (limit - a[axis]) / (b[axis] - a[axis])
+                out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+            if ib:
+                out.append(b)
+        ring = out
+        if not ring:
+            break
+    return ring if len(ring) >= 3 else []
+
+
+def in_ring(p, ring):
+    inside_it, j = False, len(ring) - 1
+    for i in range(len(ring)):
+        a, b = ring[i], ring[j]
+        if (a[1] > p[1]) != (b[1] > p[1]) and p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]:
+            inside_it = not inside_it
+        j = i
+    return inside_it
 
 
 _CACHE = None
@@ -158,8 +219,6 @@ LAND = {
 
 def main():
     w = W()
-    villages = [proj(el["lat"], el["lon"]) for el in load("pois")
-                if el["type"] == "node" and el["tags"].get("place") in ("village", "hamlet")]
 
     # Roads and rails.
     roads = []
@@ -186,7 +245,8 @@ def main():
         dirt = 1 if (kind == 6 or surface in ("unpaved", "dirt", "gravel", "ground", "compacted", "earth", "grass")) else 0
         bridge = 1 if t.get("bridge") in ("yes", "viaduct") else 0
         oneway = 1 if t.get("oneway") == "yes" else 0
-        roads.append((kind, width, dirt, bridge, oneway, t.get("name", t.get("ref", "")), pts_of(g)))
+        for piece in clip_line(pts_of(g)):
+            roads.append((kind, width, dirt, bridge, oneway, t.get("name", t.get("ref", "")), piece))
     w.u32(len(roads))
     for kind, width, dirt, bridge, oneway, name, pts in roads:
         w.u8(kind); w.f32(width); w.u8(dirt); w.u8(bridge); w.u8(oneway); w.s(name); w.pts(pts)
@@ -201,10 +261,12 @@ def main():
             cx = sum(p[0] for p in ring) / len(ring)
             cz = sum(p[1] for p in ring) / len(ring)
             k = (round(cx, 1), round(cz, 1), len(ring))
+            if not inside((cx, cz)):
+                continue
             if k in seen:
                 continue  # the same outline mapped twice (way and relation)
             seen.add(k)
-            h = height(t, kind_tag, cx, cz, ring, villages)
+            h = height(t, kind_tag, cx, cz, ring)
             kind = {"house": 0, "detached": 0, "semidetached_house": 0, "residential": 0, "terrace": 0, "bungalow": 0,
                     "apartments": 1, "dormitory": 1, "hotel": 1,
                     "industrial": 2, "warehouse": 2, "manufacture": 2, "hangar": 2, "garage": 2, "garages": 2, "shed": 2, "roof": 2,
@@ -212,12 +274,19 @@ def main():
                     "commercial": 4, "retail": 4, "office": 4, "supermarket": 4, "public": 4, "school": 4, "university": 4,
                     "hospital": 4, "civic": 4, "government": 4}.get(kind_tag, 5)
             bl.append((h, kind, ring))
-    filled = fill_houses(roads, bl, villages)
-    bl.extend(filled)
-    print("generated houses:", len(filled))
-    w.u32(len(bl))
-    for h, kind, ring in bl:
-        w.f32(h); w.u8(kind); w.pts(ring)
+    # Land use, read first: no houses are made up on fields, woods or graves.
+    land = []
+    for el in load("land"):
+        t = el.get("tags", {})
+        tag = t.get("landuse") or t.get("leisure") or t.get("natural") or ("parking" if t.get("amenity") == "parking" else None)
+        if tag not in LAND:
+            continue
+        for ring in rings_of(el):
+            ring = clip_ring(ring)
+            if ring:
+                land.append((LAND[tag], ring))
+    # Big areas first so small ones paint over them.
+    land.sort(key=lambda r: -abs(area(r[1])))
 
     # Water areas and waterways.
     areas, lines = [], []
@@ -229,27 +298,26 @@ def main():
                 ww = 30.0
             g = el.get("geometry")
             if g and len(g) >= 2:
-                lines.append((ww, pts_of(g)))
+                lines.extend((ww, piece) for piece in clip_line(pts_of(g)))
         else:
-            areas.extend(rings_of(el))
+            areas.extend(r for r in map(clip_ring, rings_of(el)) if r)
+
+    # No houses on forest, farmland, cemeteries, pitches, orchards, parking or water.
+    open_land = [ring for kind, ring in land if kind in (1, 2, 5, 7, 8, 9)] + areas
+    settled = [ring for kind, ring in land if kind == 3]
+    filled = fill_houses(roads, bl, open_land, settled)
+    bl.extend(filled)
+    print("generated buildings:", len(filled))
+    w.u32(len(bl))
+    for h, kind, ring in bl:
+        w.f32(h); w.u8(kind); w.pts(ring)
+
     w.u32(len(areas))
     for ring in areas:
         w.pts(ring)
     w.u32(len(lines))
     for ww, pts in lines:
         w.f32(ww); w.pts(pts)
-
-    # Land use.
-    land = []
-    for el in load("land"):
-        t = el.get("tags", {})
-        tag = t.get("landuse") or t.get("leisure") or t.get("natural") or ("parking" if t.get("amenity") == "parking" else None)
-        if tag not in LAND:
-            continue
-        for ring in rings_of(el):
-            land.append((LAND[tag], ring))
-    # Big areas first so small ones paint over them.
-    land.sort(key=lambda r: -abs(area(r[1])))
     w.u32(len(land))
     for kind, ring in land:
         w.u8(kind); w.pts(ring)
@@ -264,6 +332,8 @@ def main():
             ps = pts_of(el["geometry"])
             p = (sum(q[0] for q in ps) / len(ps), sum(q[1] for q in ps) / len(ps))
         else:
+            continue
+        if not inside(p):
             continue
         if t.get("natural") == "tree":
             trees.append(p)
@@ -284,7 +354,7 @@ def main():
     # Speed humps and tables.
     calming = []
     for t, p in calming_points():
-        if all(math.hypot(p[0] - q[0], p[1] - q[1]) > 6.0 for _, q in calming):
+        if inside(p) and all(math.hypot(p[0] - q[0], p[1] - q[1]) > 6.0 for _, q in calming):
             calming.append((t, p))
     w.u32(len(calming))
     for t, (x, z) in calming:
@@ -313,14 +383,17 @@ def calming_points():
         yield kind, proj(c[1], c[0])
 
 
-def fill_houses(roads, bl, villages):
-    """OSM lacks many house outlines (Mosnita above all). Line residential streets that have
-    no buildings beside them with plausible detached houses: one plot every ~17 m per side."""
+def fill_houses(roads, bl, open_land, settled):
+    """OSM lacks many house outlines. Line village streets that have room beside them with
+    plausible plots: a house 3-8 m behind the plot line, sometimes with a garage beside it,
+    and sheds or a summer kitchen at the back of the yard. Plots are left empty here and
+    there, as in the real village."""
     import random
     rnd = random.Random(7)
     G = 40.0
     key = lambda x, z: (int(math.floor(x / G)), int(math.floor(z / G)))
     occ = {}
+    home = proj(*HOME)
     for _h, _k, ring in bl:
         cx = sum(p[0] for p in ring) / len(ring)
         cz = sum(p[1] for p in ring) / len(ring)
@@ -331,8 +404,28 @@ def fill_houses(roads, bl, villages):
         if kind > 6:
             continue
         for a, b in zip(pts, pts[1:]):
-            for k in {key(*a), key(*b), key((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)}:
+            steps = int(math.hypot(b[0] - a[0], b[1] - a[1]) / G) + 1
+            cells = {key(a[0] + (b[0] - a[0]) * i / steps, a[1] + (b[1] - a[1]) * i / steps) for i in range(steps + 1)}
+            for k in cells:
                 segs.setdefault(k, []).append((a, b, width))
+    def boxed(rings):
+        return [(min(p[0] for p in r), min(p[1] for p in r), max(p[0] for p in r), max(p[1] for p in r), r) for r in rings]
+
+    def within(p, areas):
+        return any(x0 <= p[0] <= x1 and z0 <= p[1] <= z1 and in_ring(p, r) for x0, z0, x1, z1, r in areas)
+
+    fields, homes = boxed(open_land), boxed(settled)
+    mapped = [(sum(q[0] for q in r) / len(r), sum(q[1] for q in r) / len(r)) for _h, _k, r in bl]
+    real = {}
+    for x, z in mapped:
+        real.setdefault((int(x // 90), int(z // 90)), []).append((x, z))
+
+    def in_village(x, z):
+        """Inside a mapped residential area, or next to houses that are on the map."""
+        if within((x, z), homes):
+            return True
+        kx, kz = int(x // 90), int(z // 90)
+        return any(math.hypot(bx - x, bz - z) < 70.0 for dx in (-1, 0, 1) for dz in (-1, 0, 1) for bx, bz in real.get((kx + dx, kz + dz), ()))
 
     def near_building(x, z, rad):
         kx, kz = key(x, z)
@@ -355,63 +448,71 @@ def fill_houses(roads, bl, villages):
                         return True
         return False
 
+    out = []
+
     def add(cx, cz, ux, uz, w, d, h, kind, gap):
-        """A w (along the street) by d rectangle, if it keeps clear of buildings and roads."""
+        """A w (along the street) by d rectangle, if it keeps clear of buildings, roads,
+        open land and the home pin."""
         rad = math.hypot(w, d) / 2
-        if near_building(cx, cz, rad + gap) or near_road(cx, cz, rad + 1.0):
+        # Circles around the rectangles would keep neighbours too far apart: shrink a little.
+        if near_building(cx, cz, rad * 0.8 + gap) or near_road(cx, cz, min(w, d) / 2 + 2.2):
+            return False
+        if not inside((cx, cz)) or math.hypot(cx - home[0], cz - home[1]) < 13.0 + rad:
+            return False
+        if within((cx, cz), fields):
             return False
         nx, nz = -uz, ux
         ring = [(cx + ux * sx * w / 2 + nx * sz * d / 2, cz + uz * sx * w / 2 + nz * sz * d / 2)
                 for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1))]
         out.append((h, kind, ring))
-        occ.setdefault(key(cx, cz), []).append((cx, cz, rad))
+        occ.setdefault(key(cx, cz), []).append((cx, cz, rad * 0.8))
         return True
 
-    out = []
     for kind, width, dirt, _b, _o, _n, pts in roads:
-        if kind != 4 or dirt:
+        if kind not in (2, 3, 4):
             continue
+        paved = min(width, {2: 6.4, 3: 6.0, 4: 5.6}[kind])
+        # Distance walked along the whole road, so short segments still get plots.
+        next_plot, walked = {-1: 9.0, 1: 15.0}, 0.0
         for a, b in zip(pts, pts[1:]):
             L = math.hypot(b[0] - a[0], b[1] - a[1])
-            if L < 12:
+            if L < 0.5:
                 continue
             ux, uz = (b[0] - a[0]) / L, (b[1] - a[1]) / L
             nx, nz = -uz, ux
-            village = is_village((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, villages)
-            # Plots still unbuilt on each side: village streets have whole fields between houses.
-            skip = {-1: 0, 1: 0}
-            t = 8.0
-            while t < L - 8.0:
-                for side in (-1, 1):
-                    if village:
-                        if skip[side] > 0:
-                            skip[side] -= 1
-                            continue
-                        if rnd.random() < 0.13:
-                            skip[side] = rnd.choice((0, 0, 1, 2))
-                            continue
-                        w = rnd.uniform(8.0, 12.5)
-                        d = rnd.uniform(8.0, 12.0)
-                        # The plot line (fence) is ~3 m off the asphalt; the house stands 3-8 m behind it.
-                        back = min(width, 5.6) / 2 + 3.0 + rnd.uniform(3.0, 8.0)
-                        h = rnd.choice((3.4, 3.5, 3.7, 5.9, 6.1, 6.3))
-                    else:
-                        if rnd.random() < 0.12:
-                            continue  # an empty plot now and then
-                        w = rnd.uniform(8.5, 12.0)
-                        d = rnd.uniform(9.0, 13.0)
-                        back = width / 2 + rnd.uniform(4.0, 7.0)
-                        h = rnd.choice((4.2, 4.6, 5.0, 6.5, 7.5))
-                    off = side * (back + d / 2)
-                    s = t + (rnd.uniform(-2.0, 2.0) if village else 0.0)
-                    cx, cz = a[0] + ux * s + nx * off, a[1] + uz * s + nz * off
-                    if add(cx, cz, ux, uz, w, d, h, 0, 2.0) and village and rnd.random() < 0.25:
-                        # A garage or summer kitchen at the back of the yard.
-                        off2 = off + side * (d / 2 + rnd.uniform(5.0, 9.0))
-                        s2 = s + rnd.uniform(-3.0, 3.0)
-                        add(a[0] + ux * s2 + nx * off2, a[1] + uz * s2 + nz * off2, ux, uz,
-                            rnd.uniform(4.0, 6.5), rnd.uniform(3.5, 5.5), 2.8, 5, 1.0)
-                t += rnd.uniform(18.0, 25.0) if village else rnd.uniform(15.0, 19.0)
+            for side in (-1, 1):
+                while next_plot[side] < walked + L:
+                    t = next_plot[side] - walked
+                    if rnd.random() < (0.3 if dirt else 0.11):
+                        # An unbuilt plot or two.
+                        next_plot[side] += rnd.choice((18.0, 20.0, 38.0, 60.0))
+                        continue
+                    next_plot[side] += rnd.uniform(18.0, 24.0)
+                    w = rnd.uniform(8.5, 12.5)
+                    d = rnd.uniform(8.0, 11.5)
+                    # The plot line (fence) is ~3 m off the asphalt; the house stands 3-8 m behind it.
+                    off = side * (paved / 2 + 3.0 + rnd.uniform(3.0, 8.0) + d / 2)
+                    cx, cz = a[0] + ux * t + nx * off, a[1] + uz * t + nz * off
+                    if not in_village(cx, cz):
+                        continue
+                    two = rnd.random() < 0.5
+                    if not add(cx, cz, ux, uz, w, d, rnd.uniform(5.8, 6.4) if two else rnd.uniform(3.2, 3.8), 0, 1.6):
+                        continue
+                    if rnd.random() < 0.3:
+                        # A garage beside the house, set a little further back.
+                        gw = rnd.uniform(3.6, 5.0)
+                        along = rnd.choice((-1, 1)) * (w / 2 + gw / 2 + 0.3)
+                        off2 = off + side * 1.5
+                        add(a[0] + ux * (t + along) + nx * off2, a[1] + uz * (t + along) + nz * off2, ux, uz,
+                            gw, rnd.uniform(5.2, 6.5), rnd.uniform(2.6, 2.9), 6, -1.0)
+                    for chance, back in ((0.6, 7.0), (0.25, 14.0)):
+                        if rnd.random() < chance:
+                            # Sheds and summer kitchens across the yard.
+                            off3 = off + side * (d / 2 + back + rnd.uniform(-1.0, 3.0))
+                            s3 = t + rnd.uniform(-5.0, 5.0)
+                            add(a[0] + ux * s3 + nx * off3, a[1] + uz * s3 + nz * off3, ux, uz,
+                                rnd.uniform(3.5, 7.0), rnd.uniform(3.0, 4.5), rnd.uniform(2.4, 3.0), 6, 0.4)
+            walked += L
     return out
 
 
@@ -419,7 +520,7 @@ def area(ring):
     return 0.5 * sum(ring[i][0] * ring[i - 1][1] - ring[i - 1][0] * ring[i][1] for i in range(len(ring)))
 
 
-def height(t, kind, cx, cz, ring, villages):
+def height(t, kind, cx, cz, ring):
     h = t.get("height", "").replace("m", "").strip()
     try:
         return max(2.5, float(h))
@@ -427,35 +528,23 @@ def height(t, kind, cx, cz, ring, villages):
         pass
     lv = t.get("building:levels", "")
     try:
-        levels = float(lv)
-        return levels * 3.1 + 1.2 + (2.0 if t.get("roof:shape") not in (None, "flat") else 0.0)
+        # Eave height; the roof goes on top.
+        return float(lv) * 2.9 + 0.5
     except ValueError:
         pass
     footprint = abs(area(ring))
-    if kind in ("garage", "garages", "shed", "roof", "carport", "kiosk"):
-        return 3.0
-    # Untagged village houses: one or two storeys, picked by where they stand.
-    if is_village(cx, cz, villages) and (kind in ("house", "detached", "semidetached_house", "bungalow", "terrace", "residential")
-                                         or (kind == "yes" and footprint < 350)):
-        if footprint < 45:
-            return 2.8
-        return (3.4, 3.6, 5.9, 6.2)[int(abs(cx * 7.3 + cz * 13.1)) % 4]
-    cxz = proj(*CENTRE)
-    d = math.hypot(cx - cxz[0], cz - cxz[1])
-    if kind in ("house", "detached", "semidetached_house", "bungalow", "terrace"):
-        return 5.0 if footprint < 140 else 6.8
-    if kind in ("church", "cathedral"):
-        return 18.0
+    if kind in ("garage", "garages", "shed", "roof", "carport", "kiosk") or footprint < 45:
+        return 2.7
+    if kind in ("church", "cathedral", "chapel"):
+        return 8.0
     if kind in ("industrial", "warehouse", "manufacture", "hangar"):
-        return 9.0
+        return 6.0
     if kind in ("apartments", "dormitory"):
-        # Socialist-era blocks: big footprints are usually ten storeys, the rest five.
-        return 31.0 if footprint > 1200 else 15.5
-    if d < 1300:
-        return 14.0 if footprint > 150 else 10.0  # old town: three or four storeys
-    if footprint > 2500:
-        return 10.0
-    return 6.5 if footprint < 250 else 9.0
+        return 9.0
+    # Village houses: one or two storeys, picked by where they stand. Big halls are single.
+    if footprint > 350:
+        return 4.6
+    return (3.3, 3.6, 5.9, 6.2)[int(abs(cx * 7.3 + cz * 13.1)) % 4]
 
 
 if __name__ == "__main__":
