@@ -2,6 +2,7 @@
 //! Map data © OpenStreetMap contributors (ODbL).
 
 mod car;
+mod home;
 mod map;
 mod props;
 mod sound;
@@ -102,7 +103,7 @@ fn main() {
             ..default()
         }))
         .add_plugins(car::plugin)
-        .add_systems(Startup, (load_map, (world::build, props::build, setup, sound::setup)).chain())
+        .add_systems(Startup, (load_map, (world::build, home::build, props::build, setup, sound::setup)).chain())
         .add_systems(Update, (drive, car::update_model, follow_camera, sky_follow, hud, minimap, big_map, keys, sound::update, shots).chain())
         .run();
 }
@@ -188,15 +189,9 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     // Home (0.0, 0.0): up the lane north of the
     // main street. The car starts there facing Strada Mare; G saves a different spot.
     // A spot saved off this map (on a bigger one) is ignored.
-    let home = load_home().filter(|h| map.nearest_road(h.0, 500.0).is_some()).or_else(|| {
-        let pin = proj(0.0, 0.0);
-        let (street, _) = on_street(map, pin, "Strada Mare")?;
-        Some((pin, (street - pin).normalize_or_zero()))
-    });
+    let (p, d) = load_home().filter(|h| map.nearest_road(h.0, 500.0).is_some()).unwrap_or_else(home::start);
     let mut spots = spots;
-    if let Some((p, d)) = home {
-        spots.insert(0, ("Acasă: Strada Mare".to_string(), p, d));
-    }
+    spots.insert(0, ("Acasă: Strada Mare".to_string(), p, d));
     let start = std::env::var("GTI_AT").ok().and_then(|n| spots.iter().find(|s| s.0.to_lowercase().contains(&n.to_lowercase())).cloned()).unwrap_or_else(|| spots[0].clone());
     let heading = start.2.y.atan2(start.2.x);
     let mut c = Car::new(start.1, heading);
