@@ -1,4 +1,4 @@
-//! GTI Drive: cruise a black Golf 6 GTI through Timișoara and Moșnița Veche.
+//! GTI Drive: cruise a black Golf 6 GTI round Moșnița Veche.
 //! Map data © OpenStreetMap contributors (ODbL).
 
 mod car;
@@ -11,9 +11,11 @@ use bevy::camera::Exposure;
 use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{DistanceFog, FogFalloff};
+use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::render::view::ColorGrading;
 use bevy::window::{MonitorSelection, WindowMode, WindowResolution};
 use car::{Car, Controls};
 use map::Map;
@@ -28,7 +30,7 @@ pub struct Muted(pub bool);
 struct Ui {
     font: Handle<Font>,
     map_image: Handle<Image>,
-    map_size: Vec2,
+    view: MapView,
     show_map: bool,
     show_help: bool,
     /// The help shows by itself for the first seconds, until H takes over.
@@ -38,11 +40,38 @@ struct Ui {
     frame: u32,
 }
 
-/// Metres per pixel of the map picture.
-const MAP_SCALE: f32 = 6.0;
-/// The map picture's top-left corner in world metres.
-const MAP_ORIGIN: Vec2 = Vec2::new(-10_600.0, -6_700.0);
-const MAP_PX: UVec2 = UVec2::new(3540, 2240);
+/// How the map picture sits on the world.
+#[derive(Clone, Copy)]
+struct MapView {
+    /// The picture's top-left corner, world metres.
+    origin: Vec2,
+    /// Metres per pixel.
+    scale: f32,
+    size: UVec2,
+}
+
+/// The finest the map picture is drawn, and the largest either side may grow.
+const MAP_FINEST: f32 = 1.75;
+const MAP_MAX_PX: f32 = 4096.0;
+
+impl MapView {
+    /// A picture covering the whole map with a little margin.
+    fn of(min: Vec2, max: Vec2) -> MapView {
+        let (min, max) = (min - 120.0, max + 120.0);
+        let scale = ((max - min).max_element() / MAP_MAX_PX).max(MAP_FINEST);
+        MapView { origin: min, scale, size: ((max - min) / scale).ceil().as_uvec2() }
+    }
+
+    /// World metres to picture pixels.
+    fn px(&self, world: Vec2) -> Vec2 {
+        (world - self.origin) / self.scale
+    }
+
+    fn contains(&self, world: Vec2) -> bool {
+        let p = self.px(world);
+        p.cmpge(Vec2::ZERO).all() && p.cmple(self.size.as_vec2()).all()
+    }
+}
 
 // Light: a clear late afternoon.
 /// Flat sky light, cd/m². Turn this down if something else (an environment map on the camera) starts lighting the shade.
@@ -65,7 +94,7 @@ fn main() {
         .insert_resource(Muted(shot.is_some()))
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "GTI Drive — Timișoara".into(),
+                title: "GTI Drive — Moșnița Veche".into(),
                 resolution: WindowResolution::new(1600, 1000),
                 ..default()
             }),
@@ -94,20 +123,27 @@ fn asset_path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(name)
 }
 
-const LANDMARKS: [(&str, f64, f64); 12] = [
-    ("Moșnița Veche", 45.7345, 21.3303),
-    ("Piața Victoriei", 45.7537, 21.2253),
-    ("Piața Unirii", 45.7577, 21.2291),
-    ("Iulius Town", 45.7664, 21.2276),
-    ("Gara de Nord", 45.7503, 21.2083),
-    ("Calea Buziașului", 45.7330, 21.2700),
-    ("Moșnița Nouă", 45.7188, 21.3259),
-    ("Ghiroda", 45.7682, 21.3017),
-    ("Dumbrăvița", 45.8019, 21.2479),
-    ("Parcul Rozelor", 45.7514, 21.2320),
-    ("Serena", 45.7294, 21.3214),
-    ("Calea Șagului", 45.7294, 21.2108),
+/// Places round Moșnița Veche for the number keys, after home: name, latitude, longitude,
+/// and the street to stand on if it matters.
+const LANDMARKS: [(&str, f64, f64, Option<&str>); 8] = [
+    ("Biserica, centrul Moșniței Vechi", 45.73367, 21.33418, None),
+    ("Playland, Strada Mare", 45.73680, 21.32330, Some("Strada Mare")),
+    ("Școala Generală", 45.73307, 21.33427, None),
+    ("Cartier Tineret", 45.73947, 21.32668, None),
+    ("Cartier Serena", 45.72940, 21.32137, None),
+    ("Moșnița Nouă, la biserici", 45.72010, 21.32320, None),
+    ("Spre câmp, capătul satului", 45.74000, 21.34500, None),
+    ("Cartier Europa", 45.72843, 21.29584, None),
 ];
+
+/// The point nearest `pin` on the drivable street called `name`, with the street's direction.
+fn on_street(map: &Map, pin: Vec2, name: &str) -> Option<(Vec2, Vec2)> {
+    map.roads
+        .iter()
+        .filter(|r| r.name == name && r.kind.drivable())
+        .flat_map(|r| r.pts.windows(2).map(|s| (map::closest_on_segment(pin, s[0], s[1]), (s[1] - s[0]).normalize_or_zero())))
+        .min_by(|a, b| a.0.distance_squared(pin).total_cmp(&b.0.distance_squared(pin)))
+}
 
 fn home_path() -> std::path::PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
@@ -137,24 +173,22 @@ fn proj(lat: f64, lon: f64) -> Vec2 {
 
 fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>, mut fonts: ResMut<Assets<Font>>) {
     let map = &map.0;
-    // Spots on real roads.
+    // Spots on real roads; places the map doesn't reach drop out.
     let spots: Vec<(String, Vec2, Vec2)> = LANDMARKS
         .iter()
-        .filter_map(|(name, lat, lon)| {
-            let p = proj(*lat, *lon);
-            map.nearest_road(p, 500.0).map(|(q, d, _)| (name.to_string(), q, d))
+        .filter_map(|(name, lat, lon, street)| {
+            let pin = proj(*lat, *lon);
+            let named = street.and_then(|n| on_street(map, pin, n)).filter(|s| s.0.distance(pin) < 500.0);
+            let (p, d) = named.or_else(|| map.nearest_road(pin, 500.0).map(|(q, d, _)| (q, d)))?;
+            Some((name.to_string(), p, d))
         })
         .collect();
     // Home (0.0, 0.0): up the lane north of the
     // main street. The car starts there facing Strada Mare; G saves a different spot.
-    let home = load_home().or_else(|| {
+    // A spot saved off this map (on a bigger one) is ignored.
+    let home = load_home().filter(|h| map.nearest_road(h.0, 500.0).is_some()).or_else(|| {
         let pin = proj(0.0, 0.0);
-        let street = map
-            .roads
-            .iter()
-            .filter(|r| r.name == "Strada Mare" && r.kind.drivable())
-            .flat_map(|r| r.pts.windows(2).map(|s| map::closest_on_segment(pin, s[0], s[1])))
-            .min_by(|a, b| a.distance(pin).total_cmp(&b.distance(pin)))?;
+        let (street, _) = on_street(map, pin, "Strada Mare")?;
         Some((pin, (street - pin).normalize_or_zero()))
     });
     let mut spots = spots;
@@ -179,6 +213,9 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection { fov: 62f32.to_radians(), near: 0.3, far: 8000.0, ..default() }),
         Exposure { ev100: EXPOSURE_EV100 },
+        // A faint glow round the sun and the lamps, and a touch more colour.
+        Bloom { intensity: 0.06, ..Bloom::NATURAL },
+        grading(),
         DistanceFog {
             color: HORIZON,
             directional_light_color: Color::srgba(1.0, 0.84, 0.60, 0.45),
@@ -187,12 +224,13 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
         },
         Transform::from_xyz(start.1.x - 8.0, 3.0, start.1.y).looking_at(Vec3::new(start.1.x, 1.0, start.1.y), Vec3::Y),
     ));
-    sky(&mut commands, &mut meshes, &mut mats);
+    sky(&mut commands, &mut meshes, &mut mats, &mut images);
 
     // HUD.
     let font = fonts.add(Font::from_bytes(include_bytes!("../assets/AlegreyaSans-Medium.ttf").to_vec()));
-    let map_image = images.add(map_picture(map));
-    commands.insert_resource(Ui { font: font.clone(), map_image: map_image.clone(), map_size: MAP_PX.as_vec2(), show_map: false, show_help: true, help_auto: true, camera: 0, spots, frame: 0 });
+    let view = MapView::of(map.min, map.max);
+    let map_image = images.add(map_picture(map, view));
+    commands.insert_resource(Ui { font: font.clone(), map_image: map_image.clone(), view, show_map: false, show_help: true, help_auto: true, camera: 0, spots: spots.clone(), frame: 0 });
     let tf = |size: f32| TextFont { font: font.clone().into(), font_size: bevy::text::FontSize::Px(size), ..default() };
     let shadow = TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, 0.7) };
     dial(&mut commands, &tf, shadow);
@@ -207,6 +245,7 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
 
     // Minimap: a window onto the big map picture, north up.
     let arrow = images.add(arrow_image());
+    let mini_zoom = view.scale / MINI_METRES_PER_PX;
     commands
         .spawn((
             Node {
@@ -216,30 +255,74 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
                 width: Val::Px(MINI),
                 height: Val::Px(MINI),
                 overflow: Overflow::clip(),
-                border: UiRect::all(Val::Px(2.0)),
-                border_radius: BorderRadius::all(Val::Px(14.0)),
+                border: UiRect::all(Val::Px(3.0)),
+                border_radius: BorderRadius::all(Val::Px(6.0)),
                 ..default()
             },
-            BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.7)),
-            BackgroundColor(Color::srgb(0.4, 0.45, 0.3)),
+            BorderColor::all(Color::srgba(0.03, 0.04, 0.06, 0.85)),
+            BackgroundColor(Color::srgb_u8(FIELD[0], FIELD[1], FIELD[2])),
         ))
         .with_children(|m| {
-            m.spawn((MiniImage, ImageNode::new(map_image.clone()), Node { position_type: PositionType::Absolute, width: Val::Px(MAP_PX.x as f32 * MINI_ZOOM), height: Val::Px(MAP_PX.y as f32 * MINI_ZOOM), ..default() }));
-            m.spawn((MiniArrow, ImageNode::new(arrow.clone()), Node { position_type: PositionType::Absolute, left: Val::Px(MINI / 2.0 - 12.0), top: Val::Px(MINI / 2.0 - 12.0), width: Val::Px(24.0), height: Val::Px(24.0), ..default() }, UiTransform::default()));
+            m.spawn((MiniImage, ImageNode::new(map_image.clone()), Node { position_type: PositionType::Absolute, width: Val::Px(view.size.x as f32 * mini_zoom), height: Val::Px(view.size.y as f32 * mini_zoom), ..default() }));
+            m.spawn((MiniArrow, ImageNode::new(arrow.clone()), Node { position_type: PositionType::Absolute, left: Val::Px(MINI / 2.0 - 16.0), top: Val::Px(MINI / 2.0 - 16.0), width: Val::Px(26.0), height: Val::Px(26.0), ..default() }, UiTransform::default()));
+            m.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(6.0), top: Val::Px(6.0), width: Val::Px(22.0), height: Val::Px(22.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(PANEL))).with_children(|n| {
+                n.spawn((Text::new("N"), tf(15.0), TextColor(Color::WHITE)));
+            });
         });
 
-    // The big map (M): hidden until asked for.
+    // The big map (M): hidden until asked for. The list of places sits left of the picture.
     commands
-        .spawn((BigMap, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.88)), Visibility::Hidden, GlobalZIndex(10)))
+        .spawn((BigMap, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgb(0.035, 0.045, 0.065)), Visibility::Hidden, GlobalZIndex(10)))
         .with_children(|b| {
             b.spawn((BigImage, ImageNode::new(map_image), Node { position_type: PositionType::Absolute, ..default() }));
-            b.spawn((BigArrow, ImageNode::new(arrow), Node { position_type: PositionType::Absolute, width: Val::Px(26.0), height: Val::Px(26.0), ..default() }, UiTransform::default()));
-            b.spawn((BigLabel, Text::new(""), tf(22.0), TextColor(Color::WHITE), shadow, Node { position_type: PositionType::Absolute, left: Val::Px(30.0), top: Val::Px(24.0), ..default() }));
+            // Village and district names on the picture.
+            for place in map.places.iter().filter(|p| view.contains(p.pos) && matches!(p.kind.as_str(), "village" | "suburb" | "neighbourhood" | "quarter" | "hamlet")) {
+                let village = place.kind == "village";
+                // Names sit above their spot, clear of the pins. The two village names go below
+                // instead: pins crowd the ground above them.
+                let lift = match place.name.as_str() {
+                    "Moșnița Veche" => -64.0,
+                    "Moșnița Nouă" => -34.0,
+                    _ => 24.0,
+                };
+                b.spawn((BigAt { world: place.pos, size: Vec2::new(200.0, 26.0 + lift * 2.0), pin: None }, Node { position_type: PositionType::Absolute, width: Val::Px(200.0), height: Val::Px(26.0), justify_content: JustifyContent::Center, ..default() })).with_children(|n| {
+                    n.spawn((Text::new(place.name.clone()), tf(if village { 23.0 } else { 18.0 }), TextColor(if village { Color::srgb(0.12, 0.10, 0.08) } else { Color::srgb(0.28, 0.24, 0.20) }), TextShadow { offset: Vec2::splat(1.2), color: Color::srgba(1.0, 1.0, 0.96, 0.85) }));
+                });
+            }
+            // A numbered pin for each key.
+            for (i, spot) in spots.iter().enumerate().take(9) {
+                b.spawn((BigAt { world: spot.1, size: Vec2::splat(24.0), pin: Some(i) }, Node { position_type: PositionType::Absolute, ..pin_node() }, BackgroundColor(GTI_RED), BorderColor::all(Color::WHITE))).with_children(|n| {
+                    n.spawn((Text::new((i + 1).to_string()), tf(15.0), TextColor(Color::WHITE)));
+                });
+            }
+            b.spawn((BigArrow, ImageNode::new(arrow), Node { position_type: PositionType::Absolute, width: Val::Px(30.0), height: Val::Px(30.0), ..default() }, UiTransform::default()));
+            b.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(28.0), top: Val::Px(26.0), width: Val::Px(BIG_SIDE - 52.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() }).with_children(|side| {
+                side.spawn((Text::new("Moșnița Veche"), tf(36.0), TextColor(Color::WHITE)));
+                side.spawn((Text::new("Click on the map to drive there"), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.65))));
+                for (i, spot) in spots.iter().enumerate().take(9) {
+                    side.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(10.0), ..default() }).with_children(|row| {
+                        row.spawn((pin_node(), BackgroundColor(GTI_RED), BorderColor::all(Color::WHITE))).with_children(|n| {
+                            n.spawn((Text::new((i + 1).to_string()), tf(15.0), TextColor(Color::WHITE)));
+                        });
+                        row.spawn((Text::new(spot.0.clone()), tf(19.0), TextColor(Color::WHITE)));
+                    });
+                }
+                side.spawn((Text::new("M or Esc to close"), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.65))));
+                side.spawn((Text::new("Map data © OpenStreetMap contributors"), tf(15.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.45))));
+            });
         });
 }
 
+/// A round numbered marker, as on the map and in its list.
+fn pin_node() -> Node {
+    Node { width: Val::Px(24.0), height: Val::Px(24.0), flex_shrink: 0.0, justify_content: JustifyContent::Center, align_items: AlignItems::Center, border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::MAX, ..default() }
+}
+
 const MINI: f32 = 260.0;
-const MINI_ZOOM: f32 = 1.4;
+/// The minimap's zoom: metres to one point on screen.
+const MINI_METRES_PER_PX: f32 = 2.2;
+/// Width kept clear on the left of the big map for the list of places.
+const BIG_SIDE: f32 = 360.0;
 const HELP: &str = "W/S gas, brake · A/D steer · Space handbrake · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · N mute · F full screen";
 /// How long the help stays up at the start, seconds.
 const HELP_SECONDS: f32 = 8.0;
@@ -316,34 +399,125 @@ struct BigMap;
 struct BigImage;
 #[derive(Component)]
 struct BigArrow;
+/// Something pinned to a place on the big map. Its top-left corner goes half of `size`
+/// up and left of the place, so a taller `size` lifts it.
 #[derive(Component)]
-struct BigLabel;
+struct BigAt {
+    world: Vec2,
+    size: Vec2,
+    /// A numbered pin, and which: later numbers make way for earlier ones.
+    pin: Option<usize>,
+}
 #[derive(Component)]
 struct Sky;
 
-/// The sky dome: haze at the horizon through pale blue to a deeper zenith, warm round the sun.
-fn sky(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>) {
-    let (rings, segs) = (48, 96);
+const SKY_PX: UVec2 = UVec2::new(2048, 640);
+/// The dome reaches this far below the horizon, radians.
+const SKY_DIP: f32 = 0.15;
+
+/// Direction on the dome at picture coordinates 0..1: u goes round, v from zenith down.
+fn sky_dir(u: f32, v: f32) -> Vec3 {
+    let el = std::f32::consts::FRAC_PI_2 - v * (std::f32::consts::FRAC_PI_2 + SKY_DIP);
+    let az = u * std::f32::consts::TAU;
+    Vec3::new(el.cos() * az.cos(), el.sin(), el.cos() * az.sin())
+}
+
+/// Smooth noise in 0..1.
+fn noise(p: Vec2) -> f32 {
+    let cell = p.floor();
+    let f = p - cell;
+    let f = f * f * (Vec2::splat(3.0) - f * 2.0);
+    let corner = |x: i32, y: i32| {
+        let h = ((cell.x as i32 + x) as u32).wrapping_mul(0x8da6_b343) ^ ((cell.y as i32 + y) as u32).wrapping_mul(0xd816_3841);
+        let h = (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995);
+        ((h ^ (h >> 15)) & 0xffff) as f32 / 65535.0
+    };
+    let top = corner(0, 0) + (corner(1, 0) - corner(0, 0)) * f.x;
+    let bottom = corner(0, 1) + (corner(1, 1) - corner(0, 1)) * f.x;
+    top + (bottom - top) * f.y
+}
+
+fn clouds(mut p: Vec2) -> f32 {
+    let (mut sum, mut amp) = (0.0, 0.5);
+    for _ in 0..5 {
+        sum += noise(p) * amp;
+        // Turn each octave so the grid doesn't show.
+        p = Vec2::new(p.x * 1.6 + p.y * 1.2, p.y * 1.6 - p.x * 1.2) + Vec2::splat(7.3);
+        amp *= 0.5;
+    }
+    sum
+}
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The colour of the sky towards `dir`: haze at the horizon through pale blue to a deeper
+/// zenith, warm round the sun, with a thin layer of fair-weather cloud.
+fn sky_colour(dir: Vec3) -> LinearRgba {
+    let horizon = HORIZON.to_linear();
+    let middle = Color::srgb(0.55, 0.71, 0.89).to_linear();
+    let zenith = Color::srgb(0.23, 0.43, 0.74).to_linear();
+    let sun = SUN_DIR.normalize();
+    let h = dir.y.clamp(0.0, 1.0).asin() / std::f32::consts::FRAC_PI_2;
+    let mut c = if h < 0.22 { horizon.mix(&middle, (h / 0.22).powf(0.8)) } else { middle.mix(&zenith, ((h - 0.22) / 0.78).powf(0.7)) };
+    // Clouds on a flat layer overhead, so they crowd together towards the horizon.
+    let fade = smooth(0.025, 0.22, dir.y);
+    if fade > 0.0 {
+        let plane = Vec2::new(dir.x, dir.z) / (dir.y + 0.16);
+        // Stretched a little east to west.
+        let at = Vec2::new(plane.x * 1.15, plane.y * 1.9) + Vec2::new(3.1, 11.7);
+        let density = smooth(0.50, 0.76, clouds(at));
+        if density > 0.0 {
+            // Thinner towards the sun means this side is lit.
+            let towards = Vec2::new(sun.x, sun.z).normalize_or_zero() * 0.22;
+            let lit = (0.6 + (clouds(at) - clouds(at + towards)) * 3.0).clamp(0.0, 1.0);
+            let shade = Color::srgb(0.72, 0.74, 0.82).to_linear();
+            let bright = Color::srgb(1.0, 0.95, 0.87).to_linear();
+            c = c.mix(&shade.mix(&bright, lit), density * fade * 0.88);
+        }
+    }
+    let near = dir.dot(sun).max(0.0);
+    let glow = Color::srgb(1.0, 0.83, 0.58).to_linear();
+    c = c.mix(&glow, (near.powi(6) * 0.30 + near.powi(60) * 0.55).min(1.0));
+    // The sun itself.
+    c.mix(&LinearRgba::rgb(1.0, 0.97, 0.88), smooth(0.99990, 0.99996, near))
+}
+
+fn sky_texture() -> Image {
+    let (w, h) = (SKY_PX.x as usize, SKY_PX.y as usize);
+    let mut data = vec![0u8; w * h * 4];
+    // A few threads: this is a million and a quarter pixels of noise.
+    let rows = h.div_ceil(8);
+    std::thread::scope(|scope| {
+        for (band, chunk) in data.chunks_mut(rows * w * 4).enumerate() {
+            scope.spawn(move || {
+                for (i, px) in chunk.chunks_exact_mut(4).enumerate() {
+                    let (x, y) = (i % w, band * rows + i / w);
+                    let c = Srgba::from(sky_colour(sky_dir((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32)));
+                    // A speck of dither keeps the gradient from banding.
+                    let dither = ((x * 7919 + y * 6007) % 17) as f32 / 17.0 - 0.5;
+                    let byte = |v: f32| (v * 255.0 + dither + 0.5).clamp(0.0, 255.0) as u8;
+                    px.copy_from_slice(&[byte(c.red), byte(c.green), byte(c.blue), 255]);
+                }
+            });
+        }
+    });
+    Image::new(Extent3d { width: SKY_PX.x, height: SKY_PX.y, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD)
+}
+
+fn sky(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) {
+    let (rings, segs) = (32, 96);
     let r = 6000.0;
     let mut pos = Vec::new();
-    let mut col = Vec::new();
+    let mut uv = Vec::new();
     let mut idx = Vec::new();
-    let horizon = HORIZON.to_linear();
-    let middle = Color::srgb(0.55, 0.70, 0.87).to_linear();
-    let zenith = Color::srgb(0.25, 0.44, 0.73).to_linear();
-    let glow = Color::srgb(1.0, 0.83, 0.58).to_linear();
-    let sun = SUN_DIR.normalize();
     for i in 0..=rings {
-        let el = -0.15 + (i as f32 / rings as f32) * (std::f32::consts::FRAC_PI_2 + 0.15);
         for j in 0..=segs {
-            let az = j as f32 / segs as f32 * std::f32::consts::TAU;
-            let dir = Vec3::new(el.cos() * az.cos(), el.sin(), el.cos() * az.sin());
-            pos.push((dir * r).to_array());
-            let h = el.max(0.0) / std::f32::consts::FRAC_PI_2;
-            let mut c = if h < 0.22 { horizon.mix(&middle, (h / 0.22).powf(0.8)) } else { middle.mix(&zenith, ((h - 0.22) / 0.78).powf(0.7)) };
-            let near = dir.dot(sun).max(0.0);
-            c = c.mix(&glow, (near.powi(6) * 0.35 + near.powi(60) * 0.55).min(1.0));
-            col.push([c.red, c.green, c.blue, 1.0]);
+            let (u, v) = (j as f32 / segs as f32, i as f32 / rings as f32);
+            pos.push((sky_dir(u, v) * r).to_array());
+            uv.push([u, v]);
         }
     }
     for i in 0..rings {
@@ -355,10 +529,17 @@ fn sky(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Assets<Sta
     }
     let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
     m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-    m.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
     m.insert_indices(Indices::U32(idx));
-    let mat = mats.add(StandardMaterial { base_color: Color::WHITE, unlit: true, fog_enabled: false, cull_mode: None, ..default() });
+    let mat = mats.add(StandardMaterial { base_color: Color::WHITE, base_color_texture: Some(images.add(sky_texture())), unlit: true, fog_enabled: false, cull_mode: None, ..default() });
     commands.spawn((Sky, Mesh3d(meshes.add(m)), MeshMaterial3d(mat), NotShadowCaster, Transform::default()));
+}
+
+/// A touch more colour on top of the tone mapping.
+fn grading() -> ColorGrading {
+    let mut g = ColorGrading::default();
+    g.global.post_saturation = 1.1;
+    g
 }
 
 fn sky_follow(cam: Query<&Transform, (With<Camera3d>, Without<Sky>)>, mut sky: Query<&mut Transform, With<Sky>>) {
@@ -682,12 +863,14 @@ fn hud(
     }
 }
 
-fn minimap(cars: Query<&Car>, mut img: Query<&mut Node, (With<MiniImage>, Without<MiniArrow>)>, mut arrow: Query<&mut UiTransform, With<MiniArrow>>) {
+fn minimap(ui: Res<Ui>, cars: Query<&Car>, mut img: Query<&mut Node, (With<MiniImage>, Without<MiniArrow>)>, mut arrow: Query<&mut UiTransform, With<MiniArrow>>) {
     let Ok(car) = cars.single() else { return };
-    let px = (car.pos - MAP_ORIGIN) / MAP_SCALE * MINI_ZOOM;
+    let px = ui.view.px(car.pos) * ui.view.scale / MINI_METRES_PER_PX;
+    // The border takes 3 points off each side of the window.
+    let half = MINI / 2.0 - 3.0;
     if let Ok(mut n) = img.single_mut() {
-        n.left = Val::Px(MINI / 2.0 - px.x);
-        n.top = Val::Px(MINI / 2.0 - px.y);
+        n.left = Val::Px(half - px.x);
+        n.top = Val::Px(half - px.y);
     }
     if let Ok(mut t) = arrow.single_mut() {
         t.rotation = Rot2::radians(car.heading + std::f32::consts::FRAC_PI_2);
@@ -702,9 +885,9 @@ fn big_map(
     map: Res<MapRes>,
     mut cars: Query<&mut Car>,
     mut root: Query<&mut Visibility, With<BigMap>>,
-    mut img: Query<&mut Node, (With<BigImage>, Without<BigArrow>)>,
-    mut arrow: Query<(&mut Node, &mut UiTransform), (With<BigArrow>, Without<BigImage>)>,
-    mut label: Query<&mut Text, With<BigLabel>>,
+    mut img: Query<&mut Node, (With<BigImage>, Without<BigArrow>, Without<BigAt>)>,
+    mut arrow: Query<(&mut Node, &mut UiTransform), (With<BigArrow>, Without<BigImage>, Without<BigAt>)>,
+    mut pinned: Query<(&BigAt, &mut Node), (Without<BigImage>, Without<BigArrow>)>,
 ) {
     if let Ok(mut v) = root.single_mut() {
         *v = if ui.show_map { Visibility::Inherited } else { Visibility::Hidden };
@@ -713,10 +896,30 @@ fn big_map(
         return;
     }
     let Ok(win) = windows.single() else { return };
-    let size = Vec2::new(win.width(), win.height());
-    let scale = ((size.x - 80.0) / ui.map_size.x).min((size.y - 80.0) / ui.map_size.y);
-    let shown = ui.map_size * scale;
-    let at = (size - shown) / 2.0;
+    let view = ui.view;
+    let room = Vec2::new(win.width() - BIG_SIDE - 30.0, win.height() - 60.0);
+    let picture = view.size.as_vec2();
+    let scale = (room / picture).min_element();
+    let shown = picture * scale;
+    let at = Vec2::new(BIG_SIDE, 30.0) + (room - shown) / 2.0;
+    // World metres to window points.
+    let screen = |world: Vec2| at + view.px(world) * scale;
+    // Pins first, in number order, so home stays put and neighbours slide until both can be read.
+    let mut marks: Vec<_> = pinned.iter_mut().collect();
+    marks.sort_by_key(|m| m.0.pin);
+    let mut taken: Vec<Vec2> = Vec::new();
+    for (mark, mut n) in marks {
+        let mut centre = screen(mark.world);
+        if mark.pin.is_some() {
+            while let Some(other) = taken.iter().find(|o| o.distance(centre) < 22.0) {
+                centre.x = other.x + 23.0;
+            }
+            taken.push(centre);
+        }
+        let p = centre - mark.size / 2.0;
+        n.left = Val::Px(p.x);
+        n.top = Val::Px(p.y);
+    }
     if let Ok(mut n) = img.single_mut() {
         n.left = Val::Px(at.x);
         n.top = Val::Px(at.y);
@@ -724,19 +927,15 @@ fn big_map(
         n.height = Val::Px(shown.y);
     }
     let Ok(mut car) = cars.single_mut() else { return };
-    let cp = at + (car.pos - MAP_ORIGIN) / MAP_SCALE * scale;
+    let cp = screen(car.pos);
     if let Ok((mut n, mut t)) = arrow.single_mut() {
-        n.left = Val::Px(cp.x - 13.0);
-        n.top = Val::Px(cp.y - 13.0);
+        n.left = Val::Px(cp.x - 15.0);
+        n.top = Val::Px(cp.y - 15.0);
         t.rotation = Rot2::radians(car.heading + std::f32::consts::FRAC_PI_2);
-    }
-    if let Ok(mut t) = label.single_mut() {
-        let list: Vec<String> = ui.spots.iter().enumerate().take(9).map(|(i, s)| format!("{}  {}", i + 1, s.0)).collect();
-        t.0 = format!("Click anywhere to drive there\n\n{}\n\nM or Esc to close", list.join("\n"));
     }
     if buttons.just_pressed(MouseButton::Left) {
         if let Some(cur) = win.cursor_position() {
-            let world = MAP_ORIGIN + (cur - at) / scale * MAP_SCALE;
+            let world = view.origin + (cur - at) / scale * view.scale;
             if let Some((p, d, _)) = map.0.nearest_road(world, 300.0) {
                 car.place(p, d.y.atan2(d.x));
                 ui.show_map = false;
@@ -850,91 +1049,149 @@ fn arrow_image() -> Image {
     Image::new(Extent3d { width: n, height: n, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD)
 }
 
-/// The map as a picture: fields, parks, water, buildings and roads, 6 m to the pixel.
-fn map_picture(map: &Map) -> Image {
-    let (w, h) = (MAP_PX.x as usize, MAP_PX.y as usize);
-    let mut px = vec![[118u8, 128, 84]; w * h];
-    let to_px = |p: Vec2| (p - MAP_ORIGIN) / MAP_SCALE;
-    let fill = |px: &mut Vec<[u8; 3]>, ring: &[Vec2], c: [u8; 3]| {
-        let pts: Vec<Vec2> = ring.iter().map(|p| to_px(*p)).collect();
-        let (mut y0, mut y1) = (f32::MAX, f32::MIN);
-        for p in &pts {
-            y0 = y0.min(p.y);
-            y1 = y1.max(p.y);
+/// Open ground on the map picture.
+const FIELD: [u8; 3] = [176, 186, 136];
+
+/// A canvas for the map picture with soft-edged drawing.
+struct Paint {
+    w: usize,
+    h: usize,
+    px: Vec<[u8; 3]>,
+}
+
+impl Paint {
+    fn blend(&mut self, x: usize, y: usize, c: [u8; 3], a: f32) {
+        let p = &mut self.px[y * self.w + x];
+        for i in 0..3 {
+            p[i] = (p[i] as f32 + (c[i] as f32 - p[i] as f32) * a.min(1.0) + 0.5) as u8;
         }
-        let (y0, y1) = (y0.max(0.0) as usize, (y1.min(h as f32 - 1.0)).max(0.0) as usize);
+    }
+
+    /// Fills a ring given in pixels, with anti-aliased edges.
+    fn fill(&mut self, ring: &[Vec2], c: [u8; 3]) {
+        const SUB: usize = 3;
+        let (lo, hi) = ring.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        if hi.x < 0.0 || hi.y < 0.0 || lo.x >= self.w as f32 || lo.y >= self.h as f32 {
+            return;
+        }
+        let x0 = lo.x.max(0.0) as usize;
+        let x1 = (hi.x.ceil() as usize).min(self.w);
+        let mut cover = vec![0.0f32; x1.saturating_sub(x0)];
         let mut xs = Vec::new();
-        for y in y0..=y1 {
-            let fy = y as f32 + 0.5;
-            xs.clear();
-            let n = pts.len();
-            for i in 0..n {
-                let (a, b) = (pts[i], pts[(i + 1) % n]);
-                if (a.y > fy) != (b.y > fy) {
-                    xs.push(a.x + (fy - a.y) / (b.y - a.y) * (b.x - a.x));
+        for y in lo.y.max(0.0) as usize..(hi.y.ceil() as usize).min(self.h) {
+            cover.fill(0.0);
+            for sub in 0..SUB {
+                let fy = y as f32 + (sub as f32 + 0.5) / SUB as f32;
+                xs.clear();
+                for i in 0..ring.len() {
+                    let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                    if (a.y > fy) != (b.y > fy) {
+                        xs.push(a.x + (fy - a.y) / (b.y - a.y) * (b.x - a.x));
+                    }
+                }
+                xs.sort_by(f32::total_cmp);
+                for pair in xs.chunks_exact(2) {
+                    let (a, b) = (pair[0].max(x0 as f32), pair[1].min(x1 as f32));
+                    for x in a as usize..(b.ceil() as usize).min(x1) {
+                        cover[x - x0] += (b.min(x as f32 + 1.0) - a.max(x as f32)).max(0.0) / SUB as f32;
+                    }
                 }
             }
-            xs.sort_by(f32::total_cmp);
-            for pair in xs.chunks(2) {
-                if pair.len() < 2 {
-                    break;
-                }
-                let (a, b) = (pair[0].max(0.0) as usize, (pair[1].min(w as f32 - 1.0)).max(0.0) as usize);
-                for x in a..=b.min(w - 1) {
-                    px[y * w + x] = c;
+            for (i, k) in cover.iter().enumerate() {
+                if *k > 0.0 {
+                    self.blend(x0 + i, y, c, *k);
                 }
             }
         }
-    };
-    let line = |px: &mut Vec<[u8; 3]>, pts: &[Vec2], width: f32, c: [u8; 3]| {
-        let r = (width / MAP_SCALE / 2.0).max(0.5);
+    }
+
+    /// A round-ended line `width` pixels wide along points given in pixels.
+    fn line(&mut self, pts: &[Vec2], width: f32, c: [u8; 3]) {
+        let r = (width / 2.0).max(0.5);
         for s in pts.windows(2) {
-            let (a, b) = (to_px(s[0]), to_px(s[1]));
+            let (a, b) = (s[0], s[1]);
             let (lo, hi) = (a.min(b) - r - 1.0, a.max(b) + r + 1.0);
-            for y in lo.y.max(0.0) as usize..=(hi.y.min(h as f32 - 1.0)).max(0.0) as usize {
-                for x in lo.x.max(0.0) as usize..=(hi.x.min(w as f32 - 1.0)).max(0.0) as usize {
+            if hi.x < 0.0 || hi.y < 0.0 || lo.x >= self.w as f32 || lo.y >= self.h as f32 {
+                continue;
+            }
+            for y in lo.y.max(0.0) as usize..(hi.y.ceil() as usize).min(self.h) {
+                for x in lo.x.max(0.0) as usize..(hi.x.ceil() as usize).min(self.w) {
                     let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                    if map::closest_on_segment(p, a, b).distance(p) <= r {
-                        px[y * w + x] = c;
+                    let k = r + 0.5 - map::closest_on_segment(p, a, b).distance(p);
+                    // The joint between two segments is drawn twice, so keep the edge firm.
+                    if k > 0.0 {
+                        self.blend(x, y, c, k);
                     }
                 }
             }
         }
-    };
+    }
+}
+
+/// The map as a picture: fields, parks, water, buildings and roads with dark edges.
+fn map_picture(map: &Map, view: MapView) -> Image {
+    let (w, h) = (view.size.x as usize, view.size.y as usize);
+    let mut paint = Paint { w, h, px: vec![FIELD; w * h] };
+    let to_px = |pts: &[Vec2]| pts.iter().map(|p| view.px(*p)).collect::<Vec<_>>();
     for l in &map.land {
         let c = match l.kind {
-            map::LandKind::Forest => [70, 104, 58],
-            map::LandKind::Grass | map::LandKind::Cemetery | map::LandKind::Pitch => [104, 146, 76],
-            map::LandKind::Residential => [150, 150, 128],
-            map::LandKind::Industrial => [150, 140, 140],
-            map::LandKind::Parking => [130, 130, 130],
-            _ => [128, 138, 90],
+            map::LandKind::Forest => [124, 160, 104],
+            map::LandKind::Grass | map::LandKind::Cemetery | map::LandKind::Pitch => [158, 192, 124],
+            map::LandKind::Residential => [222, 214, 196],
+            map::LandKind::Industrial => [206, 196, 198],
+            map::LandKind::Parking => [200, 198, 192],
+            map::LandKind::Farmland => [192, 190, 138],
+            _ => [170, 188, 126],
         };
-        fill(&mut px, &l.ring, c);
+        paint.fill(&to_px(&l.ring), c);
     }
     for r in &map.water {
-        fill(&mut px, r, [70, 120, 170]);
+        paint.fill(&to_px(r), [112, 164, 204]);
     }
-    for (wd, pts) in &map.rivers {
-        line(&mut px, pts, wd.max(6.0), [70, 120, 170]);
+    for (width, pts) in &map.rivers {
+        paint.line(&to_px(pts), width.max(5.0) / view.scale, [112, 164, 204]);
     }
     for b in &map.buildings {
-        fill(&mut px, &b.ring, [190, 176, 160]);
+        let ring = to_px(&b.ring);
+        let colour = if b.kind == map::BuildingKind::Church { [150, 92, 80] } else { [176, 150, 130] };
+        paint.fill(&ring, colour);
+        let mut edge = ring.clone();
+        edge.extend(ring.first().copied());
+        paint.line(&edge, 1.0, [150, 128, 112]);
     }
-    for r in &map.roads {
+    // Colour, width in metres, and how important: dark edges go under all the fills,
+    // and bigger roads are painted over smaller ones.
+    let style = |kind: map::RoadKind| {
         use map::RoadKind::*;
-        let (c, wd) = match r.kind {
-            Motorway => ([250, 200, 90], 22.0),
-            Primary => ([252, 226, 130], 18.0),
-            Secondary | Tertiary => ([255, 250, 225], 14.0),
-            Residential | Service => ([250, 250, 250], 9.0),
-            Track => ([200, 180, 140], 5.0),
-            _ => continue,
-        };
-        line(&mut px, &r.pts, wd, c);
+        match kind {
+            Motorway => Some(([240, 168, 72], 20.0, 6)),
+            Primary => Some(([250, 208, 98], 15.0, 5)),
+            Secondary => Some(([252, 224, 130], 13.0, 4)),
+            Tertiary => Some(([255, 240, 180], 11.0, 3)),
+            Residential => Some(([255, 255, 255], 7.5, 2)),
+            Service => Some(([250, 250, 246], 4.5, 1)),
+            Track => Some(([152, 122, 86], 2.6, 0)),
+            _ => None,
+        }
+    };
+    for r in &map.roads {
+        if let Some((_, width, rank)) = style(r.kind) {
+            if rank > 0 {
+                paint.line(&to_px(&r.pts), width / view.scale + 2.4, [132, 122, 108]);
+            }
+        }
     }
-    let data: Vec<u8> = px.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
-    Image::new(Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD)
+    for pass in 0..=6 {
+        for r in &map.roads {
+            if let Some((c, width, rank)) = style(r.kind) {
+                if rank == pass {
+                    paint.line(&to_px(&r.pts), width / view.scale, c);
+                }
+            }
+        }
+    }
+    let data: Vec<u8> = paint.px.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
+    Image::new(Extent3d { width: view.size.x, height: view.size.y, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD)
 }
 
 #[cfg(test)]
@@ -967,6 +1224,15 @@ mod tests {
         assert!((0.40..0.50).contains(&hard) && soft <= hard, "{hard} {soft}");
         assert_eq!(camera_room(&one_building(1.0), car, eye), (1.0, 1.0));
         assert_eq!(camera_room(&one_building(8.0), car, Vec3::new(-2.0, 2.15, 0.0)), (1.0, 1.0));
+    }
+
+    #[test]
+    fn map_picture_covers_the_map_finely() {
+        let v = MapView::of(Vec2::new(1900.0, -1100.0), Vec2::new(8200.0, 3900.0));
+        assert_eq!(v.scale, MAP_FINEST);
+        assert!(v.contains(Vec2::new(1900.0, -1100.0)) && v.contains(Vec2::new(8200.0, 3900.0)));
+        let big = MapView::of(Vec2::splat(-12_000.0), Vec2::splat(12_000.0));
+        assert!(big.size.max_element() <= MAP_MAX_PX as u32 + 1);
     }
 
     #[test]
