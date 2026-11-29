@@ -56,7 +56,10 @@ pub enum BuildingKind {
 
 /// Boxes kept clear of generated houses: the Lidl parking lot up to Drumul Boilor.
 /// Removing these also drops the plain OSM shop box so the detailed model stands alone.
-const CLEAR_ZONES: [(Vec2, Vec2); 1] = [(Vec2::new(3736.0, 1818.0), Vec2::new(3840.0, 1936.0))];
+const CLEAR_ZONES: [(Vec2, Vec2); 2] = [
+    (Vec2::new(3736.0, 1818.0), Vec2::new(3840.0, 1936.0)),
+    (Vec2::new(5295.0, 1808.0), Vec2::new(5345.0, 1858.0)), // Carrefour Express lot
+];
 
 pub struct Building {
     pub height: f32,

@@ -35,6 +35,78 @@ fn glyph(ch: char) -> [[u8; 5]; 7] {
             [1, 0, 0, 0, 1],
             [1, 1, 1, 1, 0],
         ],
+        'C' => [
+            [0, 1, 1, 1, 1],
+            [1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+            [0, 1, 1, 1, 1],
+        ],
+        'E' => [
+            [1, 1, 1, 1, 1],
+            [1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+            [1, 1, 1, 1, 0],
+            [1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+            [1, 1, 1, 1, 1],
+        ],
+        'F' => [
+            [1, 1, 1, 1, 1],
+            [1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+            [1, 1, 1, 1, 0],
+            [1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+        ],
+        'N' => [
+            [1, 0, 0, 0, 1],
+            [1, 1, 0, 0, 1],
+            [1, 0, 1, 0, 1],
+            [1, 0, 1, 0, 1],
+            [1, 0, 0, 1, 1],
+            [1, 0, 0, 0, 1],
+            [1, 0, 0, 0, 1],
+        ],
+        'O' => [
+            [0, 1, 1, 1, 0],
+            [1, 0, 0, 0, 1],
+            [1, 0, 0, 0, 1],
+            [1, 0, 0, 0, 1],
+            [1, 0, 0, 0, 1],
+            [1, 0, 0, 0, 1],
+            [0, 1, 1, 1, 0],
+        ],
+        'P' => [
+            [1, 1, 1, 1, 0],
+            [1, 0, 0, 0, 1],
+            [1, 0, 0, 0, 1],
+            [1, 1, 1, 1, 0],
+            [1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+        ],
+        'R' => [
+            [1, 1, 1, 1, 0],
+            [1, 0, 0, 0, 1],
+            [1, 0, 0, 0, 1],
+            [1, 1, 1, 1, 0],
+            [1, 0, 1, 0, 0],
+            [1, 0, 0, 1, 0],
+            [1, 0, 0, 0, 1],
+        ],
+        'S' => [
+            [0, 1, 1, 1, 1],
+            [1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+            [0, 1, 1, 1, 0],
+            [0, 0, 0, 0, 1],
+            [0, 0, 0, 0, 1],
+            [1, 1, 1, 1, 0],
+        ],
         'I' => [
             [1, 1, 1, 1, 1],
             [0, 0, 1, 0, 0],
@@ -270,6 +342,101 @@ fn promo_image() -> Image {
     image_from(w, h, buf)
 }
 
+/// The Carrefour Express fascia: green field, the blue/red chevron roundel, white "Carrefour"
+/// above a smaller white "express".
+fn carrefour_image() -> Image {
+    let (w, h) = (512u32, 256u32);
+    let green = [46, 125, 50, 255]; // Carrefour green #2e7d32
+    let blue = [0, 90, 170, 255];
+    let red = [227, 30, 36, 255];
+    let white = [255, 255, 255, 255];
+    // Build the two text bands first, then composite over the green field + logo.
+    let mut big = sign_image(w, (h as f32 * 0.42) as u32, "CARREFOUR", green, white);
+    let big_px = big.data.take().unwrap();
+    let bw = w;
+    let bh = (h as f32 * 0.42) as u32;
+    let mut small = sign_image(w, (h as f32 * 0.26) as u32, "EXPRESS", green, white);
+    let small_px = small.data.take().unwrap();
+    let sw = w;
+    let sh = (h as f32 * 0.26) as u32;
+    let mut buf = vec![green; (w * h) as usize];
+    // Chevron roundel, centred near the top.
+    let (cx, cy, r) = (w as f32 * 0.5, h as f32 * 0.22, h as f32 * 0.17);
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) as usize;
+            let dx = x as f32 - cx;
+            let dy = y as f32 - cy;
+            if dx * dx + dy * dy <= r * r {
+                // Left half blue chevron, right half red chevron, white gap in the middle.
+                buf[i] = if dx.abs() < r * 0.14 {
+                    white
+                } else if dx < 0.0 {
+                    blue
+                } else {
+                    red
+                };
+            }
+        }
+    }
+    // "CARREFOUR" band below the roundel.
+    let big_oy = (h as f32 * 0.44) as i32;
+    for y in 0..bh {
+        for x in 0..bw {
+            let si = ((y * bw + x) * 4) as usize;
+            let p = [big_px[si], big_px[si + 1], big_px[si + 2], 255];
+            if p == white {
+                let (dx, dy) = (x as i32, big_oy + y as i32);
+                if dy >= 0 && (dy as u32) < h {
+                    buf[(dy as u32 * w + dx as u32) as usize] = white;
+                }
+            }
+        }
+    }
+    // "express" band under it.
+    let small_oy = (h as f32 * 0.74) as i32;
+    for y in 0..sh {
+        for x in 0..sw {
+            let si = ((y * sw + x) * 4) as usize;
+            let p = [small_px[si], small_px[si + 1], small_px[si + 2], 255];
+            if p == white {
+                let (dx, dy) = (x as i32, small_oy + y as i32);
+                if dy >= 0 && (dy as u32) < h {
+                    buf[(dy as u32 * w + dx as u32) as usize] = white;
+                }
+            }
+        }
+    }
+    image_from(w, h, buf)
+}
+
+/// A simple running-bond brick pattern: red-brown bricks with pale mortar lines.
+fn brick_image() -> Image {
+    let (w, h) = (128u32, 128u32);
+    let brick = [138, 74, 56, 255]; // #8a4a38
+    let brick2 = [124, 64, 48, 255]; // a slightly darker course
+    let mortar = [168, 150, 138, 255];
+    let (bw, bh) = (32i32, 16i32); // brick cell size in pixels
+    let mut buf = vec![brick; (w * h) as usize];
+    for y in 0..h as i32 {
+        let row = y / bh;
+        let offset = if row % 2 == 0 { 0 } else { bw / 2 };
+        for x in 0..w as i32 {
+            let yr = y % bh;
+            let xr = (x + offset).rem_euclid(bw);
+            let c = if yr < 2 || xr < 2 {
+                mortar
+            } else if row % 2 == 0 {
+                brick
+            } else {
+                brick2
+            };
+            buf[(y as u32 * w + x as u32) as usize] = c;
+        }
+    }
+    image_from(w, h, buf)
+}
+
 // ---------------------------------------------------------------- helpers
 
 /// A single flat-shaded triangle mesh from a list of triangles.
@@ -442,6 +609,9 @@ pub fn build(mut commands: Commands, mut map: ResMut<crate::MapRes>, mut meshes:
 
     // =============================================================== LANDMARK: ORTHODOX CHURCH
     church(&mut commands, &mut map, &mut meshes, &mut mats, &mut images, base);
+
+    // =============================================================== SHOP 3: CARREFOUR EXPRESS
+    carrefour(&mut commands, &mut map, &mut meshes, &mut mats, &mut images, base);
 }
 
 /// The Orthodox church of Moșnița Veche (Biserica ortodoxă, 85 Strada Bistrei): a white-rendered
@@ -672,5 +842,132 @@ fn church(
                 p.spawn((Mesh3d(meshes.add(Cuboid::new(0.08, 1.5, 0.08).mesh())), MeshMaterial3d(iron.clone()), Transform::from_xyz(-fhl, 0.75, i as f32 * 0.45)));
             }
             p.spawn((Mesh3d(meshes.add(Cuboid::new(0.1, 0.1, 5.0).mesh())), MeshMaterial3d(iron.clone()), Transform::from_xyz(-fhl, 1.5, 0.0)));
+        });
+}
+
+/// The Carrefour Express of Moșnița Veche (Strada Bisericii/Principală 288), across Strada Bistrei
+/// from the church: a single-storey brick-and-render retail hall under a steep red terracotta
+/// gable roof, with a green "Carrefour Express" fascia over a dark-glass entrance, a flat entrance
+/// canopy, a "PULCINELLA" pizzeria wing on the left, and a tarmac parking lot facing the road.
+///
+/// Local frame: +X runs along the long axis (and the road), +Z across the depth; the FRONT /
+/// entrance is the local −Z face, whose world normal is ≈ (0.91, −0.42), facing the church side.
+fn carrefour(
+    commands: &mut Commands,
+    map: &mut ResMut<crate::MapRes>,
+    meshes: &mut ResMut<Assets<Mesh>>,
+    mats: &mut ResMut<Assets<StandardMaterial>>,
+    images: &mut ResMut<Assets<Image>>,
+    base: f32,
+) {
+    let solid = |mats: &mut Assets<StandardMaterial>, r: u8, g: u8, b: u8, rough: f32| {
+        mats.add(StandardMaterial { base_color: Color::srgb_u8(r, g, b), perceptual_roughness: rough, ..default() })
+    };
+
+    let center = Vec2::new(5316.0, 1832.0);
+    let u = Vec2::new(-0.417, -0.909).normalize(); // local +X on the map, along the road
+    let perp = Vec2::new(u.y, -u.x); // local +Z on the map (world ≈ (-0.909, 0.417))
+    let yaw = (-u.y).atan2(u.x); // local +X -> u
+    // The front (entrance) is local −Z: its world normal is -perp ≈ (0.909, -0.417), toward the road/church.
+
+    let (hl, hd, height) = (21.0f32, 10.0f32, 7.0f32); // half length, half depth, wall height
+
+    // Collision ring from the four outer corners (height ~7).
+    let ring = vec![
+        center + u * hl + perp * hd,
+        center + u * hl - perp * hd,
+        center - u * hl - perp * hd,
+        center - u * hl + perp * hd,
+    ];
+    map.0.add_obstacle(ring, height);
+
+    // Materials.
+    let brick_tex = images.add(brick_image());
+    let brick = mats.add(StandardMaterial { base_color_texture: Some(brick_tex), perceptual_roughness: 0.9, ..default() });
+    let render = solid(mats, 240, 239, 233, 0.9); // white render #f0efe9
+    let tile = solid(mats, 176, 71, 46, 0.8); // terracotta tile #b0472e
+    let glass = mats.add(StandardMaterial { base_color: Color::srgb_u8(32, 48, 58), perceptual_roughness: 0.08, reflectance: 0.6, ..default() }); // tinted #20303a
+    let canopy = solid(mats, 236, 236, 232, 0.7);
+    let asphalt = solid(mats, 51, 54, 56, 0.95); // #333638
+    let line = solid(mats, 236, 236, 236, 0.8);
+    let steel = solid(mats, 150, 152, 158, 0.4);
+
+    let carr_tex = images.add(carrefour_image());
+    let carr_mat = mats.add(StandardMaterial { base_color_texture: Some(carr_tex), perceptual_roughness: 0.6, ..default() });
+    let pulci_tex = images.add(sign_image(512, 128, "PULCINELLA", [245, 245, 240, 255], [198, 40, 36, 255]));
+    let pulci_mat = mats.add(StandardMaterial { base_color_texture: Some(pulci_tex), perceptual_roughness: 0.7, ..default() });
+
+    // Steep gable roof: ridge along X at z=0, eaves at z=±(hd+overhang). Slopes and gable fills split.
+    let (ex, ry) = (hd + 0.8, height + 6.0);
+    let (fl, fr, bl, br) = (
+        Vec3::new(-hl, height, ex),
+        Vec3::new(hl, height, ex),
+        Vec3::new(-hl, height, -ex),
+        Vec3::new(hl, height, -ex),
+    );
+    let (rl, rr) = (Vec3::new(-hl - 0.6, ry, 0.0), Vec3::new(hl + 0.6, ry, 0.0));
+    let roof = tri_mesh(&[
+        [fl, fr, rr], [fl, rr, rl], // +Z slope
+        [br, bl, rl], [br, rl, rr], // -Z slope
+    ]);
+    // White-render gable triangles at the ±X ends (slightly inset from the eave overhang).
+    let (gl, gr) = (Vec3::new(-hl, height, hd), Vec3::new(-hl, height, -hd));
+    let (gl2, gr2) = (Vec3::new(hl, height, hd), Vec3::new(hl, height, -hd));
+    let gable = tri_mesh(&[
+        [gl, Vec3::new(-hl, ry, 0.0), gr],  // -X gable fill
+        [gr2, Vec3::new(hl, ry, 0.0), gl2], // +X gable fill
+    ]);
+
+    commands
+        .spawn((Transform { translation: Vec3::new(center.x, base, center.y), rotation: Quat::from_rotation_y(yaw), ..default() }, Visibility::default()))
+        .with_children(|p| {
+            // Lower brick walls (body up to eave height).
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(hl * 2.0, height, hd * 2.0).mesh())), MeshMaterial3d(brick.clone()), Transform::from_xyz(0.0, height / 2.0, 0.0)));
+            // White render band along the top of the walls (upper walls / gable render).
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(hl * 2.0 + 0.1, 1.6, hd * 2.0 + 0.1).mesh())), MeshMaterial3d(render.clone()), Transform::from_xyz(0.0, height - 0.8, 0.0)));
+            // Roof slopes and gable fills.
+            p.spawn((Mesh3d(meshes.add(roof)), MeshMaterial3d(tile.clone())));
+            p.spawn((Mesh3d(meshes.add(gable)), MeshMaterial3d(render.clone())));
+
+            // ---------------------------------------------------------------- FRONT (−Z face)
+            let fz = -hd; // front wall plane
+            // Dark-glass shopfront windows along the front, between entrance and the right end.
+            for i in 0..4 {
+                let x = 3.0 + i as f32 * 4.0;
+                p.spawn((Mesh3d(meshes.add(Cuboid::new(3.2, 3.2, 0.12).mesh())), MeshMaterial3d(glass.clone()), Transform::from_xyz(x, 2.2, fz - 0.06)));
+            }
+            // Main Carrefour entrance (dark glass) centred slightly toward +X.
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(6.0, 4.0, 0.3).mesh())), MeshMaterial3d(glass.clone()), Transform::from_xyz(-2.0, 2.2, fz - 0.12)));
+            // Flat entrance canopy over the main doors.
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(10.0, 0.4, 4.0).mesh())), MeshMaterial3d(canopy.clone()), Transform::from_xyz(-2.0, 4.6, fz - 2.0), NotShadowCaster));
+            // Green "Carrefour Express" fascia sign above the entrance, facing −Z.
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(11.0, 3.0, 0.4).mesh())), MeshMaterial3d(carr_mat.clone()), Transform::from_xyz(-2.0, 6.0, fz - 0.3)));
+
+            // ---------------------------------------------------------------- PULCINELLA WING (left / −X end of front)
+            // Secondary dark-glass door at the left end of the front.
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(2.4, 3.2, 0.3).mesh())), MeshMaterial3d(glass.clone()), Transform::from_xyz(-15.5, 1.9, fz - 0.12)));
+            // White panel with red "PULCINELLA" letters over the secondary door.
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(9.0, 2.0, 0.3).mesh())), MeshMaterial3d(pulci_mat.clone()), Transform::from_xyz(-15.5, 4.6, fz - 0.2)));
+
+            // ---------------------------------------------------------------- PARKING LOT (toward the road, −Z)
+            // Dark asphalt apron reaching ~22 m toward the road.
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(46.0, 0.12, 22.0).mesh())), MeshMaterial3d(asphalt.clone()), Transform::from_xyz(0.0, 0.06, fz - 11.0), NotShadowCaster));
+            // White parking-line decals.
+            for i in -6..=6 {
+                p.spawn((Mesh3d(meshes.add(Cuboid::new(0.18, 0.02, 5.0).mesh())), MeshMaterial3d(line.clone()), Transform::from_xyz(i as f32 * 3.0, 0.13, fz - 7.0), NotShadowCaster));
+            }
+            // A couple of parked cars.
+            let car_cols = [(34, 36, 42), (48, 32, 32), (30, 42, 38), (40, 40, 44)];
+            for (i, &(r, g, b)) in car_cols.iter().enumerate() {
+                let m = solid(mats, r, g, b, 0.3);
+                p.spawn((Mesh3d(meshes.add(Cuboid::new(4.4, 1.4, 1.8).mesh())), MeshMaterial3d(m), Transform::from_xyz(-6.0 + i as f32 * 3.0, 0.82, fz - 6.5)));
+            }
+            // Trolley bay near the entrance.
+            p.spawn((Mesh3d(meshes.add(Cuboid::new(3.0, 1.1, 1.2).mesh())), MeshMaterial3d(steel.clone()), Transform::from_xyz(6.0, 0.68, fz - 3.5)));
+
+            // A pair of short flagpoles near the entrance.
+            for &fx in &[-9.0f32, 5.0f32] {
+                p.spawn((Mesh3d(meshes.add(Cylinder::new(0.08, 6.0).mesh())), MeshMaterial3d(steel.clone()), Transform::from_xyz(fx, 3.0, fz - 1.5)));
+            }
         });
 }
