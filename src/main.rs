@@ -205,6 +205,11 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     // A spot saved off this map (on a bigger one) is ignored.
     let (p, d) = load_home().filter(|h| map.nearest_road(h.0, 500.0).is_some()).unwrap_or_else(home::start);
     let mut spots = spots;
+    // Jump to the church on the main road (Strada Bistrei) with its front on the car's right.
+    if let Some(s) = spots.iter_mut().find(|s| s.0.starts_with("Biserica")) {
+        s.1 = Vec2::new(5366.0, 1869.0);
+        s.2 = Vec2::new(-0.417, -0.909);
+    }
     spots.insert(0, ("Acasă: Strada Mare".to_string(), p, d));
     let start = std::env::var("GTI_AT").ok().and_then(|n| spots.iter().find(|s| s.0.to_lowercase().contains(&n.to_lowercase())).cloned()).unwrap_or_else(|| spots[0].clone());
     let heading = start.2.y.atan2(start.2.x);
