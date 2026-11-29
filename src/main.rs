@@ -217,9 +217,11 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     if std::env::var("GTI_MANUAL").is_ok() {
         c.automatic = false;
     }
-    // Start with the engine running so the car drives at once; Enter still stops/starts it.
-    c.engine_on = true;
-    c.rpm = car::IDLE;
+    // Parked with the engine off at start: press Enter to crank it. Automated modes auto-start.
+    if ["GTI_SHOT", "GTI_CRUISE", "GTI_STEER", "GTI_TEST"].iter().any(|k| std::env::var(k).is_ok()) {
+        c.engine_on = true;
+        c.rpm = car::IDLE;
+    }
     car::spawn(&mut commands, &mut meshes, &mut mats, c);
 
     commands.spawn((
