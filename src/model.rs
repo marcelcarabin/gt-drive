@@ -6,7 +6,7 @@
 use super::{Car, PrimitiveTopology, RenderAssetUsages, WHEEL_R};
 use bevy::asset::uuid_handle;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-use bevy::light::{EnvironmentMapLight, GeneratedEnvironmentMapLight};
+use bevy::light::{EnvironmentMapLight, GeneratedEnvironmentMapLight, NotShadowCaster, NotShadowReceiver};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
@@ -30,12 +30,17 @@ const AXLE_F: f32 = 1.02;
 const AXLE_R: f32 = -1.56;
 const TRACK: f32 = 0.77;
 const ARCH_R: f32 = 0.352;
+/// Exhaust tips across the car. The brief asks for a pair on the left; a standard Mk6 GTI has
+/// one each side, which would be [-0.56, 0.56].
+const EXHAUSTS: [f32; 2] = [-0.56, -0.465];
+const SHADOW: Handle<Image> = uuid_handle!("0f3a8f5e-6d1c-4b0e-8a6e-52c7c1a9be02");
 const HONEYCOMB: Handle<Image> = uuid_handle!("6b1d5a52-2f0e-4a49-9a3e-7c50a4f3d601");
-/// Strength of the sky's light and reflections, in cd/m2 (the camera exposes for ev100 13).
-const SKY_LIGHT: f32 = 5000.0;
+/// Strength of the sky's light and reflections, in cd/m2. At the camera's exposure (ev100 12.7)
+/// this makes the reflected sky as bright as the one drawn behind the car.
+const SKY_LIGHT: f32 = 8000.0;
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, add_honeycomb).add_systems(Update, add_reflections).add_systems(PostUpdate, orbit_camera.before(TransformSystems::Propagate));
+    app.add_systems(Startup, (add_honeycomb, add_shadow)).add_systems(Update, add_reflections).add_systems(PostUpdate, orbit_camera.before(TransformSystems::Propagate));
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -209,7 +214,8 @@ fn revolve(profile: &[(f32, f32)], segs: usize, crease: f32) -> Surf {
 /// A rounded box: a ball for k = 1, squarer as k falls towards 0.
 fn blob(half: Vec3, k: f32) -> Surf {
     let pw = |v: f32| v.signum() * v.abs().powf(k);
-    let (rings, segs) = (8, 16);
+    // Boxy or small parts need fewer steps.
+    let (rings, segs) = if k < 0.4 || half.max_element() < 0.05 { (6, 8) } else { (8, 16) };
     let rows: Vec<Vec<Vec3>> = (0..=rings)
         .map(|i| {
             let (sv, cv) = (-FRAC_PI_2 + i as f32 / rings as f32 * FRAC_PI_2 * 2.0).sin_cos();
@@ -398,7 +404,7 @@ fn text(s: &str, at: Vec3, right: Vec3, n: Vec3, h: f32, pen: f32) -> Surf {
 
 /// Top edge of the lower body along the car.
 fn shoulder(x: f32) -> f32 {
-    curve(&[(-2.3, 0.985), (-1.8, 0.98), (-1.0, 0.962), (0.0, 0.94), (0.7, 0.918), (1.2, 0.893), (1.5, 0.862), (1.72, 0.822), (1.84, 0.785)], x)
+    curve(&[(-2.3, 0.985), (-1.8, 0.975), (-1.0, 0.953), (0.0, 0.930), (0.7, 0.914), (1.2, 0.902), (1.5, 0.882), (1.70, 0.852), (1.815, 0.822)], x)
 }
 
 /// The crease that runs from the front wing through the door handles to the tail lamps.
@@ -414,9 +420,9 @@ fn taper(x: f32) -> f32 {
 /// Half width at the crease is 0.89; `v` is 0 at the sill, 1 at the crease, 2 at the shoulder.
 fn half_width(x: f32, v: f32) -> f32 {
     let w = if v <= 1.0 {
-        curve(&[(0.0, 0.825), (0.06, 0.858), (0.16, 0.876), (0.4, 0.887), (0.65, 0.886), (0.85, 0.882), (1.0, 0.891)], v)
+        curve(&[(0.0, 0.822), (0.06, 0.858), (0.16, 0.882), (0.30, 0.880), (0.5, 0.879), (0.75, 0.881), (0.9, 0.884), (1.0, 0.893)], v)
     } else {
-        curve(&[(1.0, 0.891), (1.2, 0.879), (1.6, 0.866), (1.85, 0.852), (2.0, 0.832)], v)
+        curve(&[(1.0, 0.893), (1.2, 0.880), (1.6, 0.866), (1.85, 0.852), (2.0, 0.832)], v)
     };
     // Slight flare over each wheel.
     let flare: f32 = [AXLE_F, AXLE_R].iter().map(|a| 0.007 * (-((x - a) / 0.36).powi(4)).exp()).sum();
@@ -432,8 +438,8 @@ struct Outline {
     rear: (f32, f32),
 }
 
-const CORNER_STEPS: usize = 19;
-const SIDE_STEPS: usize = 40;
+const CORNER_STEPS: usize = 17;
+const SIDE_STEPS: usize = 34;
 const RING: usize = CORNER_STEPS * 2 + SIDE_STEPS;
 
 impl Outline {
@@ -457,7 +463,7 @@ impl Outline {
 }
 
 fn nose_x(y: f32) -> f32 {
-    curve(&[(0.19, 1.80), (0.25, 1.865), (0.34, 1.892), (0.48, 1.90), (0.58, 1.895), (0.66, 1.884), (0.74, 1.868), (0.785, 1.835)], y)
+    curve(&[(0.19, 1.79), (0.24, 1.845), (0.31, 1.866), (0.48, 1.872), (0.62, 1.869), (0.72, 1.861), (0.79, 1.842), (0.822, 1.812)], y)
 }
 
 fn tail_x(y: f32) -> f32 {
@@ -466,7 +472,7 @@ fn tail_x(y: f32) -> f32 {
 
 /// Bonnet height: raised middle, falling to the shoulders, with a fold each side.
 fn bonnet(x: f32, z: f32) -> f32 {
-    let mid = curve(&[(0.2, 0.99), (0.75, 0.975), (1.0, 0.95), (1.3, 0.918), (1.55, 0.880), (1.72, 0.838), (1.835, 0.787)], x);
+    let mid = curve(&[(0.2, 1.0), (0.80, 0.988), (1.0, 0.971), (1.3, 0.941), (1.55, 0.908), (1.71, 0.868), (1.812, 0.824)], x);
     let edge = shoulder(x);
     let u = (z.abs() / 0.84).min(1.0);
     let fold = curve(&[(0.0, 1.0), (0.45, 0.97), (0.62, 0.93), (0.68, 0.80), (0.85, 0.42), (1.0, 0.0)], u);
@@ -484,7 +490,7 @@ fn lower_shell() -> Surf {
                     // Height depends on x and x on height: a few rounds settle it.
                     let (mut y, mut x, mut z) = (0.6, 0.0, 0.0);
                     for _ in 0..6 {
-                        let o = Outline { nose: nose_x(y), tail: tail_x(y), front: (0.50, 3.1), rear: (0.36, 3.4) };
+                        let o = Outline { nose: nose_x(y), tail: tail_x(y), front: (0.50, 2.9), rear: (0.34, 3.6) };
                         (x, z) = o.at(i);
                         let sill = 0.19 + 0.02 * (-x * 0.5).clamp(0.0, 1.0);
                         let (c, top) = (crease(x), shoulder(x));
@@ -513,7 +519,7 @@ fn lower_shell() -> Surf {
         part.iter().map(station).collect()
     };
     let split = edge.iter().position(|e| e.x < 0.1).unwrap_or(0);
-    s.grid(&lid(&edge[..=split], 14));
+    s.grid(&lid(&edge[..=split], 12));
     s.grid(&lid(&edge[split..], 1));
     mirrored(s).outward().smooth(21.0)
 }
@@ -522,21 +528,21 @@ fn lower_shell() -> Surf {
 fn greenhouse() -> Surf {
     // From the belt (0) to the roof edge (1): height share, half width, windscreen x, hatch x.
     let prof: [(f32, f32, f32, f32, f32); 8] = [
-        (0.0, 0.0, 0.822, 0.76, -2.228),
-        (0.2, 0.25, 0.798, 0.50, -2.205),
-        (0.4, 0.5, 0.760, 0.24, -2.168),
-        (0.6, 0.73, 0.716, 0.00, -2.122),
-        (0.75, 0.87, 0.682, -0.155, -2.085),
-        (0.86, 0.95, 0.654, -0.255, -2.055),
-        (0.94, 0.988, 0.622, -0.325, -2.02),
-        (1.0, 1.0, 0.580, -0.40, -1.96),
+        (0.0, 0.0, 0.822, 0.80, -2.228),
+        (0.2, 0.25, 0.801, 0.55, -2.168),
+        (0.4, 0.5, 0.768, 0.30, -2.105),
+        (0.6, 0.73, 0.728, 0.07, -2.040),
+        (0.75, 0.87, 0.698, -0.075, -1.998),
+        (0.86, 0.95, 0.671, -0.160, -1.965),
+        (0.94, 0.988, 0.640, -0.222, -1.928),
+        (1.0, 1.0, 0.598, -0.290, -1.87),
     ];
     let col = |k: usize, t: f32| {
         let pts: Vec<(f32, f32)> = prof.iter().map(|p| (p.0, [p.1, p.2, p.3, p.4][k])).collect();
         curve(&pts, t)
     };
-    let rail = |x: f32| curve(&[(-2.12, 1.352), (-1.5, 1.403), (-0.9, 1.42), (-0.4, 1.408)], x);
-    let n = 10;
+    let rail = |x: f32| curve(&[(-2.0, 1.335), (-1.6, 1.383), (-1.1, 1.424), (-0.75, 1.434), (-0.5, 1.429), (-0.25, 1.408)], x);
+    let n = 9;
     let rows: Vec<Vec<Vec3>> = (0..=n)
         .map(|r| {
             let t = r as f32 / n as f32;
@@ -560,7 +566,7 @@ fn greenhouse() -> Surf {
     let roof: Vec<Vec<Vec3>> = rows[n]
         .iter()
         .map(|e| {
-            let crown = 0.032 * (((e.x + 1.96) / 0.5).clamp(0.0, 1.0) * ((-0.36 - e.x) / 0.4).clamp(0.0, 1.0)).sqrt();
+            let crown = 0.030 * (((e.x + 1.87) / 0.5).clamp(0.0, 1.0) * ((-0.25 - e.x) / 0.65).clamp(0.0, 1.0)).sqrt();
             (0..=across)
                 .map(|j| {
                     let u = j as f32 / across as f32;
@@ -595,6 +601,11 @@ struct Parts {
     chrome: Surf,
     tail: Surf,
     tail_clear: Surf,
+    tail_dark: Surf,
+    /// Cabin: seats, dashboard, wheel.
+    cabin: Surf,
+    /// Inside of the roof and pillars, one-sided.
+    lining: Surf,
     lens: Surf,
     /// Bright inside of the headlights.
     housing: Surf,
@@ -634,13 +645,13 @@ fn build_body() -> Parts {
     }
 
     // Grille: a slim honeycomb band between two red stripes.
-    let grille = [(-0.465, 0.742), (0.465, 0.742), (0.445, 0.664), (-0.445, 0.664)];
+    let grille = [(-0.47, 0.758), (0.47, 0.758), (0.455, 0.690), (-0.455, 0.690)];
     let (rest, inn, cut) = skin.carve(1, is_front, |q| poly(Vec2::new(q.z, q.y), &grille, 0.006));
     skin = rest;
     p.trim.add(walls(&cut, back(0.035)));
-    let (upper, rest, cut) = inn.carve(0, |_, _| true, |q| q.y - 0.736);
+    let (upper, rest, cut) = inn.carve(0, |_, _| true, |q| q.y - 0.753);
     p.trim.add(walls(&cut, back(0.035)));
-    let (comb, lower, cut) = rest.carve(0, |_, _| true, |q| q.y - 0.670);
+    let (comb, lower, cut) = rest.carve(0, |_, _| true, |q| q.y - 0.695);
     p.trim.add(walls(&cut, back(0.035)));
     let mut red = upper;
     red.add(lower);
@@ -649,79 +660,105 @@ fn build_body() -> Parts {
 
     // Headlights: swept back round the corner. `wrap` measures along the bumper round the bend.
     let wrap = |q: Vec3| q.z.abs() + (nose_x(q.y) - q.x);
-    let lamp = [(0.51, 0.664), (0.515, 0.744), (0.72, 0.775), (0.98, 0.815), (1.20, 0.842), (1.14, 0.775), (0.98, 0.700), (0.80, 0.662)];
+    let lamp = [(0.495, 0.672), (0.500, 0.762), (0.64, 0.792), (0.84, 0.826), (1.04, 0.850), (1.22, 0.858), (1.31, 0.842), (1.28, 0.785), (1.14, 0.712), (0.95, 0.660), (0.72, 0.648)];
     let (rest, inn, cut) = skin.carve(1, is_front, |q| poly(Vec2::new(wrap(q), q.y), &lamp, 0.008));
     skin = rest;
-    let sink = |q: Vec3| Vec3::new(-0.05, 0.0, -0.035 * q.z.signum());
+    let sink = |q: Vec3| Vec3::new(-0.055, 0.0, -0.035 * q.z.signum());
     p.trim.add(walls(&cut, sink));
     p.housing.add(inn.clone().map(|v| Vtx { p: v.p + sink(v.p), n: v.n }));
     p.lens.add(inn);
     for s in [-1.0f32, 1.0] {
-        // Projector and main beam.
-        for (z, y, r) in [(0.675, 0.720, 0.040), (0.565, 0.706, 0.031)] {
+        // Two deep round reflectors, the outer one with a projector lens.
+        for (z, y, r) in [(0.725, 0.742, 0.058), (0.580, 0.718, 0.044)] {
             let Some(h) = front.hit(Vec2::new(z * s, y)) else { continue };
-            let face = Quat::from_rotation_y(FRAC_PI_2 - 0.12 * s);
-            let at = h.p - Vec3::X * 0.028;
-            p.chrome.add(revolve(&[(r * 1.22, -0.012), (r * 1.2, 0.006), (r, 0.008), (r * 0.93, -0.006)], 28, 30.0).turned(face).moved(at));
-            p.lamp.add(revolve(&[(r * 0.93, -0.006), (r * 0.7, 0.004), (r * 0.36, 0.010), (0.0, 0.012)], 28, 60.0).turned(face).moved(at));
+            let face = Quat::from_rotation_y(FRAC_PI_2 - 0.10 * s);
+            let at = h.p - Vec3::X * 0.030;
+            p.chrome.add(revolve(&[(r * 1.12, -0.02), (r * 1.10, 0.004), (r, 0.007), (r * 0.90, -0.006), (r * 0.62, -0.018)], 20, 40.0).turned(face).moved(at));
+            p.lamp.add(revolve(&[(r * 0.62, -0.018), (r * 0.5, -0.004), (r * 0.28, 0.003), (0.0, 0.006)], 20, 60.0).turned(face).moved(at));
         }
     }
 
-    // Lower intake, and a pod each side with a chrome-ringed fog light.
-    let intake = [(-0.46, 0.452), (0.46, 0.452), (0.40, 0.30), (-0.40, 0.30)];
-    let (rest, inn, cut) = skin.carve(1, is_front, |q| poly(Vec2::new(q.z, q.y), &intake, 0.016));
+    // One black band across the bumper: honeycomb in the middle, slats and a fog light each side.
+    let band = [(-0.81, 0.470), (-0.50, 0.492), (0.50, 0.492), (0.81, 0.470), (0.82, 0.40), (0.77, 0.310), (0.42, 0.258), (-0.42, 0.258), (-0.77, 0.310), (-0.82, 0.40)];
+    let (rest, inn, cut) = skin.carve(1, is_front, |q| poly(Vec2::new(q.z, q.y), &band, 0.010));
     skin = rest;
-    p.trim.add(walls(&cut, back(0.05)));
-    p.comb.add(inn.moved(Vec3::X * -0.045));
-    let pod = [(0.545, 0.446), (0.75, 0.452), (0.76, 0.40), (0.72, 0.305), (0.515, 0.305)];
-    let (rest, inn, cut) = skin.carve(1, is_front, |q| poly(Vec2::new(q.z.abs(), q.y), &pod, 0.012));
-    skin = rest;
-    p.trim.add(walls(&cut, back(0.035)));
-    p.trim.add(inn.moved(Vec3::X * -0.033));
+    p.trim.add(walls(&cut, back(0.03)));
+    let intake = [(-0.475, 0.478), (0.475, 0.478), (0.37, 0.282), (-0.37, 0.282)];
+    let (frame, comb, cut) = inn.moved(Vec3::X * -0.012).carve(0, |_, _| true, |q| poly(Vec2::new(q.z, q.y), &intake, 0.012));
+    p.trim.add(frame);
+    p.trim.add(walls(&cut, back(0.045)));
+    p.comb.add(comb.moved(Vec3::X * -0.04));
     for s in [-1.0f32, 1.0] {
-        if let Some(h) = front.hit(Vec2::new(0.625 * s, 0.378)) {
-            let face = Quat::from_rotation_y(FRAC_PI_2 - 0.22 * s);
-            let at = h.p - Vec3::X * 0.014;
-            p.chrome.add(revolve(&[(0.058, -0.02), (0.058, 0.004), (0.054, 0.010), (0.047, 0.008), (0.044, -0.006)], 32, 35.0).turned(face).moved(at));
-            p.lamp.add(revolve(&[(0.044, -0.006), (0.03, 0.002), (0.0, 0.006)], 32, 60.0).turned(face).moved(at));
+        // Slats between the honeycomb and the fog light.
+        for y in [0.345, 0.385, 0.425] {
+            p.gloss.add(front.line(&[(0.515 * s, y), (0.625 * s, y)], 0.016, -0.008));
+        }
+        // Upright chrome frame with a round lamp in it.
+        if let Some(h) = front.hit(Vec2::new(0.69 * s, 0.386)) {
+            let face = Quat::from_rotation_y(-0.55 * s);
+            let at = h.p - Vec3::X * 0.004;
+            p.chrome.add(blob(Vec3::new(0.010, 0.066, 0.052), 0.35).turned(face).moved(at));
+            p.gloss.add(blob(Vec3::new(0.010, 0.056, 0.043), 0.35).turned(face).moved(at + Vec3::X * 0.003));
+            let round = Quat::from_rotation_y(FRAC_PI_2 - 0.55 * s);
+            p.chrome.add(revolve(&[(0.040, 0.008), (0.038, 0.016), (0.033, 0.012)], 24, 40.0).turned(round).moved(at));
+            p.lamp.add(revolve(&[(0.033, 0.012), (0.02, 0.0145), (0.0, 0.0155)], 24, 60.0).turned(round).moved(at));
         }
     }
     // Chin lip.
-    let (rest, inn, _) = skin.carve(0, is_front, |q| q.y - 0.232);
+    let (rest, inn, _) = skin.carve(0, is_front, |q| q.y - 0.222);
     skin = rest;
     p.trim.add(inn);
 
     // Tail lamps: wrap from the hatch onto the flanks, with a clear band across the middle.
     let wrap = |q: Vec3| q.z.abs() + (q.x - tail_x(q.y));
-    let lamp = [(0.50, 0.822), (0.50, 0.928), (0.80, 0.948), (1.08, 0.944), (1.17, 0.915), (1.10, 0.835), (0.80, 0.806)];
-    let (rest, inn, cut) = skin.carve(1, is_rear, |q| poly(Vec2::new(wrap(q), q.y), &lamp, 0.012));
+    let lamp = [(0.46, 0.808), (0.47, 0.895), (0.60, 0.928), (0.85, 0.950), (1.06, 0.950), (1.17, 0.922), (1.19, 0.860), (1.10, 0.808), (0.90, 0.783), (0.66, 0.786)];
+    let (rest, inn, cut) = skin.carve(1, is_rear, |q| poly(Vec2::new(wrap(q), q.y), &lamp, 0.010));
     skin = rest;
-    p.trim.add(walls(&cut, ahead(0.012)));
-    let (inn, clear, _) = inn.carve(1, |_, _| true, |q| poly(Vec2::new(wrap(q), q.y), &[(0.56, 0.862), (0.56, 0.872), (0.84, 0.874), (0.84, 0.862)], 0.008));
-    p.tail.add(inn);
+    p.trim.add(walls(&cut, ahead(0.015)));
+    // Dark cherry outside, a lit lamp in each half, a clear strip along the bottom.
+    let (inn, clear, _) = inn.carve(0, |_, _| true, |q| q.y - 0.818);
+    let oval = move |q: Vec3, at: Vec2, size: Vec2| (((Vec2::new(wrap(q), q.y) - at) / size).length() - 1.0) * size.min_element();
+    let (dark, lit, _) = inn.carve(1, |_, _| true, |q| oval(q, Vec2::new(0.93, 0.880), Vec2::new(0.125, 0.046)).min(oval(q, Vec2::new(0.585, 0.862), Vec2::new(0.075, 0.034))));
+    p.tail_dark.add(dark);
+    p.tail.add(lit);
     p.tail_clear.add(clear);
-    // Black diffuser and the plate recess in the bumper.
-    let (rest, inn, _) = skin.carve(1, is_rear, |q| poly(Vec2::new(q.z, q.y), &[(-0.64, 0.1), (-0.56, 0.335), (0.56, 0.335), (0.64, 0.1)], 0.015));
+    // Black diffuser, raised in the middle, with fins; red reflectors at the corners.
+    let (rest, inn, cut) = skin.carve(1, is_rear, |q| poly(Vec2::new(q.z, q.y), &[(-0.72, 0.1), (-0.66, 0.268), (-0.40, 0.330), (0.40, 0.330), (0.66, 0.268), (0.72, 0.1)], 0.012));
     skin = rest;
-    p.trim.add(inn);
+    p.trim.add(walls(&cut, ahead(0.018)));
+    p.trim.add(inn.moved(Vec3::X * 0.015));
+    for z in [-0.24, -0.08, 0.08, 0.24] {
+        p.trim.add(blob(Vec3::new(0.022, 0.022, 0.006), 0.3).moved(Vec3::new(-2.268, 0.300, z)));
+    }
+    let (rest, inn, _) = skin.carve(1, is_rear, |q| poly(Vec2::new(wrap(q), q.y), &[(0.74, 0.358), (0.74, 0.366), (1.0, 0.376), (1.0, 0.366)], 0.009));
+    skin = rest;
+    p.tail_dark.add(inn);
     let (rest, inn, cut) = skin.carve(1, is_rear, |q| poly(Vec2::new(q.z, q.y), &[(-0.27, 0.455), (-0.27, 0.575), (0.27, 0.575), (0.27, 0.455)], 0.02));
     skin = rest;
     p.trim.add(walls(&cut, ahead(0.02)));
     p.paint.add(inn.moved(Vec3::X * 0.02));
-    for z in [-0.53, -0.435] {
-        let pipe = revolve(&[(0.036, -0.14), (0.036, 0.035), (0.039, 0.045), (0.043, 0.035), (0.043, -0.1)], 28, 40.0);
+    for z in EXHAUSTS {
+        let pipe = revolve(&[(0.036, -0.14), (0.036, 0.035), (0.039, 0.045), (0.043, 0.035), (0.043, -0.1)], 20, 40.0);
         p.chrome.add(pipe.turned(Quat::from_rotation_y(-FRAC_PI_2)).moved(Vec3::new(-2.232, 0.275, z)));
         p.trim.add(revolve(&[(0.036, 0.0), (0.0, 0.0)], 28, 40.0).turned(Quat::from_rotation_y(-FRAC_PI_2)).moved(Vec3::new(-2.215, 0.275, z)));
     }
+    let (skin, floor, _) = skin.carve(0, |c, n| c.y > 0.85 && n.y > 2.0 && c.x < 0.62 && c.x > -2.15, |q| q.z.abs() - 0.765);
+    p.cabin.add(floor);
     p.paint.add(skin);
 
     // Side windows: a black surround, then the two panes, leaving the B-pillar between them.
     let side = |c: Vec3, n: Vec3| c.y > 0.9 && n.z.abs() > 1.2 && c.x > -1.75;
-    let frame = [(0.43, 0.965), (-0.02, 1.19), (-0.36, 1.318), (-0.75, 1.343), (-1.20, 1.330), (-1.42, 1.295), (-1.57, 1.12), (-1.61, 0.995)];
-    let (shell, black, _) = top.clone().carve(1, side, |q| poly(Vec2::new(q.x, q.y), &frame, 0.014));
-    let pane = [(0.28, 0.985), (-0.04, 1.165), (-0.36, 1.299), (-0.75, 1.325), (-1.20, 1.312), (-1.40, 1.276), (-1.53, 1.12), (-1.565, 1.005), (-0.5, 0.987)];
-    let (mut black, mut panes, _) = black.carve(0, |_, _| true, |q| poly(Vec2::new(q.x, q.y), &pane, 0.006));
-    for (from, to) in [(-0.53, -0.40), (-1.275, -1.225)] {
+    let frame = [(0.47, 0.955), (0.05, 1.175), (-0.27, 1.325), (-0.62, 1.362), (-1.08, 1.352), (-1.27, 1.318), (-1.42, 1.13), (-1.465, 0.985)];
+    let (shell, black, _) = top.clone().carve(0, side, |q| poly(Vec2::new(q.x, q.y), &frame, 0.014));
+    let pane = [(0.32, 0.975), (0.03, 1.150), (-0.27, 1.305), (-0.62, 1.344), (-1.07, 1.334), (-1.25, 1.302), (-1.38, 1.125), (-1.42, 0.997), (-0.5, 0.977)];
+    // Only the curved rear end needs the finer cut.
+    let glazing = |q: Vec3| poly(Vec2::new(q.x, q.y), &pane, 0.006);
+    let (fore, aft, _) = black.carve(0, |_, _| true, |q| q.x + 1.0);
+    let (mut black, mut panes, _) = fore.carve(0, |_, _| true, glazing);
+    let (black_aft, panes_aft, _) = aft.carve(1, |_, _| true, glazing);
+    black.add(black_aft);
+    panes.add(panes_aft);
+    for (from, to) in [(-0.51, -0.39), (-1.145, -1.105)] {
         let (ahead_of, rest, _) = panes.carve(0, |_, _| true, |q| q.x - to);
         let (pillar, behind, _) = rest.carve(0, |_, _| true, |q| q.x - from);
         black.add(pillar);
@@ -731,27 +768,44 @@ fn build_body() -> Parts {
     p.gloss.add(black);
     p.glass.add(panes);
     // Windscreen and hatch glass.
-    let (shell, screen, _) = shell.carve(0, |c, n| c.x > -0.5 && n.x > 0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.69, 0.90), (-0.54, 1.362), (0.54, 1.362), (0.69, 0.90)], 0.02));
+    let (shell, screen, _) = shell.carve(0, |c, n| c.x > -0.5 && n.x > 0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.72, 0.90), (-0.585, 1.386), (0.585, 1.386), (0.72, 0.90)], 0.02));
+    // Black band round the edge of the windscreen.
+    let (band, screen, _) = screen.carve(0, |_, _| true, |q| poly(Vec2::new(q.z, q.y), &[(-0.685, 0.90), (-0.56, 1.364), (0.56, 1.364), (0.685, 0.90)], 0.0));
+    p.gloss.add(band);
     p.glass.add(screen);
-    let (shell, hatch, _) = shell.carve(1, |c, n| c.x < -1.8 && n.x < -0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.60, 1.055), (-0.51, 1.285), (0.51, 1.285), (0.60, 1.055)], 0.03));
+    let (shell, hatch, _) = shell.carve(0, |c, n| c.x < -1.72 && n.x < -0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.69, 1.022), (-0.58, 1.275), (0.58, 1.275), (0.69, 1.022)], 0.02));
     p.glass.add(hatch);
     p.paint.add(shell);
+    // The inside of the pillars and roof: the same shape, cut coarsely, turned round and set in.
+    let (lining, inner, _) = top.clone().carve(0, side, |q| poly(Vec2::new(q.x, q.y), &pane, 0.006));
+    let (_, pillar, _) = inner.carve(0, |_, _| true, |q| q.x + 0.39);
+    let (pillar, _, _) = pillar.carve(0, |_, _| true, |q| q.x + 0.51);
+    let (lining, _, _) = lining.carve(0, |c, n| c.x > -0.5 && n.x > 0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.685, 0.90), (-0.56, 1.364), (0.56, 1.364), (0.685, 0.90)], 0.0));
+    let (lining, _, _) = lining.carve(0, |c, n| c.x < -1.72 && n.x < -0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.69, 1.022), (-0.58, 1.275), (0.58, 1.275), (0.69, 1.022)], 0.02));
+    p.lining.add(lining);
+    p.lining.add(pillar);
+    for t in &mut p.lining.0 {
+        t.swap(1, 2);
+        *t = t.map(|v| Vtx { p: v.p - v.n * 0.012, n: -v.n });
+    }
     // Cowl, wipers.
-    p.trim.add(above.line(&[(0.62, -0.60), (0.72, -0.42), (0.775, 0.0), (0.72, 0.42), (0.62, 0.60)], 0.05, 0.004));
-    p.trim.add(above.line(&[(0.69, 0.45), (0.60, -0.10)], 0.014, 0.012));
-    p.trim.add(above.line(&[(0.70, -0.08), (0.56, -0.60)], 0.014, 0.012));
+    p.trim.add(above.line(&[(0.66, -0.60), (0.76, -0.42), (0.812, -0.2), (0.82, 0.0), (0.812, 0.2), (0.76, 0.42), (0.66, 0.60)], 0.035, 0.004));
+    p.trim.add(above.line(&[(0.73, 0.45), (0.64, -0.10)], 0.014, 0.012));
+    p.trim.add(above.line(&[(0.74, -0.08), (0.60, -0.60)], 0.014, 0.012));
     p.trim.add(rear.line(&[(0.0, 1.045), (0.36, 1.075)], 0.016, 0.010));
 
     // Roof spoiler over the hatch glass, with the third brake light in its tail.
+    let root = |z: f32| above.hit(Vec2::new(-1.78, z)).map_or(1.36, |h| h.p.y);
     let wing: Vec<Vec<Vec3>> = (0..=24)
         .map(|i| {
             let u = i as f32 / 12.0 - 1.0;
-            let z = u * 0.585;
-            let end = (1.0 - u.abs().powi(8)).max(0.0);
-            // Rooted in the roof, so the ends droop with it.
-            let y = above.hit(Vec2::new(-1.88, z)).map_or(1.36, |h| h.p.y);
-            let reach = 0.10 + 0.07 * end;
-            [(0.08, -0.012), (0.0, -0.001), (-0.10, 0.002), (-reach, -0.008), (-reach - 0.006, -0.016), (-reach, -0.030), (-0.10, -0.065), (0.0, -0.10)].map(|(dx, dy)| Vec3::new(-1.96 + dx, y + dy * (0.25 + 0.75 * end), z)).to_vec()
+            let z = (u * FRAC_PI_2).sin() * 0.585;
+            let end = (1.0 - (z / 0.585).abs().powi(6)).max(0.0);
+            let y = root(z);
+            let under = rear.hit(Vec2::new(z, y - 0.095)).map_or(Vec3::new(-1.97, y - 0.095, z), |h| h.p + Vec3::X * 0.01);
+            let tip = -2.00 - 0.035 * end;
+            let v = |x: f32, dy: f32| Vec3::new(x, y + dy, z);
+            vec![v(-1.77, -0.006), v(-1.86, 0.000), v(-1.93, -0.004), v(tip + 0.012, -0.018), v(tip, -0.028), v(tip + 0.006, -0.052), v(tip + 0.03, -0.062), under]
         })
         .collect();
     let mut s = Surf::default();
@@ -761,16 +815,38 @@ fn build_body() -> Parts {
             s.tri(end[0], end[i - 1], end[i]);
         }
     }
-    let root = |z: f32| above.hit(Vec2::new(-1.88, z)).map_or(1.36, |h| h.p.y);
-    p.paint.add(s.facing_from(|c| Vec3::new(-2.0, root(c.z * 0.98) - 0.022, c.z * 0.98)).smooth(35.0));
-    p.tail.add(blob(Vec3::new(0.004, 0.005, 0.15), 0.3).moved(Vec3::new(-2.136, 1.357, 0.0)));
+    p.paint.add(s.facing_from(|c| Vec3::new(-1.94, root(c.z * 0.98) - 0.038, c.z * 0.98)).smooth(35.0));
+    p.tail.add(blob(Vec3::new(0.004, 0.005, 0.15), 0.3).moved(Vec3::new(-2.036, root(0.0) - 0.040, 0.0)));
+
+    // Aerial at the back of the roof.
+    if let Some(h) = above.hit(Vec2::new(-1.60, 0.0)) {
+        p.gloss.add(blob(Vec3::new(0.065, 0.016, 0.022), 0.9).moved(h.p));
+        p.gloss.add(blob(Vec3::new(0.022, 0.045, 0.007), 0.9).turned(Quat::from_rotation_z(0.5)).moved(h.p + Vec3::new(-0.025, 0.025, 0.0)));
+    }
+    // Sill blades.
+    for s in [-1.0f32, 1.0] {
+        p.trim.add(blob(Vec3::new(0.86, 0.020, 0.030), 0.25).moved(Vec3::new(-0.27, 0.212, 0.842 * s)));
+    }
+    // Black seals along the foot of the side windows, closing the join with the doors.
+    for s in [-1.0f32, 1.0] {
+        let seal: Vec<Vec<Vec3>> = (0..=12)
+            .map(|i| {
+                let x = 0.45 - 2.30 * i as f32 / 12.0;
+                [(-0.006, 0.835), (0.008, 0.827), (0.010, 0.808)].iter().map(|&(dy, z)| Vec3::new(x, shoulder(x) + dy, z * taper(x) * s)).collect()
+            })
+            .collect();
+        let mut strip = Surf::default();
+        strip.grid(&seal);
+        p.trim.add(strip.facing_from(|c| Vec3::new(c.x, c.y - 0.1, 0.0)).smooth(40.0));
+    }
+    cabin(&mut p);
 
     // Shut lines.
     for (c, s) in [(&right, 1.0f32), (&left, -1.0)] {
         let mut line = |path: &[(f32, f32)]| p.trim.add(c.line(path, 0.006, 0.0015));
         line(&[(0.50, 0.93), (0.56, 0.80), (0.595, 0.60), (0.585, 0.40), (0.55, 0.275)]);
         line(&[(-0.465, 0.945), (-0.465, 0.275)]);
-        line(&[(-1.43, 0.965), (-1.405, 0.84), (-1.31, 0.73), (-1.20, 0.60), (-1.15, 0.42), (-1.13, 0.275)]);
+        line(&[(-1.40, 0.955), (-1.38, 0.84), (-1.30, 0.73), (-1.20, 0.60), (-1.15, 0.42), (-1.13, 0.275)]);
         line(&[(0.55, 0.275), (-1.13, 0.275)]);
         // Bumpers to wings.
         line(&[(1.40, 0.755), (1.36, 0.62), (1.345, 0.52)]);
@@ -787,30 +863,30 @@ fn build_body() -> Parts {
             }
         }
         // Mirrors: body-colour cap, black foot, glass facing back.
-        let at = Vec3::new(0.36, 1.032, 0.945 * s);
+        let at = Vec3::new(0.38, 1.022, 0.945 * s);
         p.paint.add(blob(Vec3::new(0.068, 0.058, 0.095), 0.7).turned(Quat::from_rotation_y(0.18 * s)).moved(at));
-        p.gloss.add(blob(Vec3::new(0.045, 0.016, 0.085), 0.6).moved(Vec3::new(0.37, 0.975, 0.865 * s)));
+        p.gloss.add(blob(Vec3::new(0.045, 0.016, 0.085), 0.6).moved(Vec3::new(0.39, 0.968, 0.865 * s)));
         p.glass.add(blob(Vec3::new(0.006, 0.046, 0.080), 0.6).turned(Quat::from_rotation_y(0.18 * s)).moved(at - Vec3::X * 0.065));
         // Clear indicator strip along the front of the cap.
         p.lens.add(blob(Vec3::new(0.02, 0.006, 0.075), 0.6).moved(at + Vec3::new(0.052, 0.0, 0.01 * s)));
         // Edges of the bonnet.
-        p.trim.add(above.line(&[(0.66, 0.755 * s), (1.0, 0.75 * s), (1.35, 0.715 * s), (1.56, 0.62 * s), (1.70, 0.46 * s)], 0.007, 0.004));
+        p.trim.add(above.line(&[(0.70, 0.745 * s), (1.0, 0.74 * s), (1.28, 0.725 * s), (1.46, 0.69 * s), (1.60, 0.62 * s), (1.69, 0.54 * s), (1.75, 0.46 * s)], 0.007, 0.005));
     }
-    p.trim.add(front.line(&[(-0.55, 0.764), (-0.3, 0.766), (0.0, 0.767), (0.3, 0.766), (0.55, 0.764)], 0.007, 0.004));
+    p.trim.add(front.line(&[(-0.50, 0.786), (-0.3, 0.788), (0.0, 0.789), (0.3, 0.788), (0.50, 0.786)], 0.007, 0.004));
     // Hatch: round the tail lamps, down to the top of the bumper.
     for s in [-1.0f32, 1.0] {
-        p.trim.add(rear.line(&[(0.70 * s, 0.975), (0.70 * s, 0.958)], 0.006, 0.0015));
+        p.trim.add(rear.line(&[(0.70 * s, 0.975), (0.70 * s, 0.790)], 0.006, 0.003));
         p.trim.add(rear.line(&[(0.70 * s, 0.798), (0.685 * s, 0.70), (0.66 * s, 0.655), (0.0, 0.645)], 0.006, 0.0015));
         p.trim.add(rear.line(&[(0.66 * s, 0.655), (0.82 * s, 0.66)], 0.006, 0.0015));
     }
 
     // Badges: a chrome ring with a V over a W.
-    for (c, y, n) in [(&front, 0.704, Vec3::X), (&rear, 0.885, Vec3::NEG_X)] {
+    for (c, y, n) in [(&front, 0.722, Vec3::X), (&rear, 0.885, Vec3::NEG_X)] {
         let Some(h) = c.hit(Vec2::new(0.0, y)) else { continue };
         let (at, r) = (h.p + n * 0.004, 0.056);
         let face = Quat::from_rotation_arc(Vec3::Z, n);
-        p.gloss.add(revolve(&[(r, -0.02), (r, 0.001), (0.0, 0.002)], 36, 30.0).turned(face).moved(at));
-        p.chrome.add(revolve(&[(r, -0.02), (r, 0.004), (r * 0.94, 0.007), (r * 0.86, 0.003)], 36, 40.0).turned(face).moved(at));
+        p.gloss.add(revolve(&[(r, -0.02), (r, 0.001), (0.0, 0.002)], 24, 30.0).turned(face).moved(at));
+        p.chrome.add(revolve(&[(r, -0.02), (r, 0.004), (r * 0.94, 0.007), (r * 0.86, 0.003)], 28, 40.0).turned(face).moved(at));
         let marks: [&[(f32, f32)]; 2] = [&[(-0.30, 0.80), (0.0, 0.20), (0.30, 0.80)], &[(-0.72, 0.45), (-0.36, -0.74), (0.0, 0.02), (0.36, -0.74), (0.72, 0.45)]];
         for m in marks {
             let path: Vec<Vtx> = m.iter().map(|&(a, b)| Vtx { p: at + n * 0.005 + Vec3::new(0.0, b * r, a * r), n }).collect();
@@ -818,14 +894,14 @@ fn build_body() -> Parts {
         }
     }
     // GTI: on the grille (car's left) and on the hatch (left, seen from behind).
-    if let Some(h) = front.hit(Vec2::new(-0.32, 0.703)) {
+    if let Some(h) = front.hit(Vec2::new(-0.32, 0.724)) {
         p.chrome.add(text("GTI", h.p + Vec3::X * 0.004, Vec3::NEG_Z, Vec3::X, 0.032, 0.006));
     }
     if let Some(h) = rear.hit(Vec2::new(-0.40, 0.76)) {
         p.chrome.add(text("GTI", h.p - Vec3::X * 0.006, Vec3::Z, Vec3::NEG_X, 0.036, 0.007));
     }
     // Number plates.
-    for (c, y, n, right) in [(&front, 0.535, Vec3::X, Vec3::NEG_Z), (&rear, 0.515, Vec3::NEG_X, Vec3::Z)] {
+    for (c, y, n, right) in [(&front, 0.552, Vec3::X, Vec3::NEG_Z), (&rear, 0.515, Vec3::NEG_X, Vec3::Z)] {
         let Some(h) = c.hit(Vec2::new(0.0, y)) else { continue };
         let at = h.p + n * if n.x > 0.0 { 0.012 } else { -0.008 };
         let sheet = |s: &mut Surf, z0: f32, z1: f32, d: f32| {
@@ -840,6 +916,22 @@ fn build_body() -> Parts {
     p
 }
 
+/// What shows through the glass: the seats, the dashboard and the steering wheel (on the left).
+/// The shell's lid at belt height is the floor.
+fn cabin(p: &mut Parts) {
+    let mut seat = |x: f32, z: f32, half: Vec3, lean: f32| p.cabin.add(blob(half, 0.45).turned(Quat::from_rotation_z(lean)).moved(Vec3::new(x, 0.0, z) + Vec3::Y * (0.95 + half.y * 0.5)));
+    for z in [-0.36, 0.36] {
+        seat(-0.42, z, Vec3::new(0.055, 0.21, 0.22), 0.22);
+    }
+    seat(-1.42, 0.0, Vec3::new(0.06, 0.15, 0.56), 0.28);
+    for (x, y, z, w) in [(-0.50, 1.232, -0.36, 0.115), (-0.50, 1.232, 0.36, 0.115), (-1.47, 1.15, -0.34, 0.10), (-1.47, 1.15, 0.34, 0.10)] {
+        p.cabin.add(blob(Vec3::new(0.035, 0.065, w), 0.5).turned(Quat::from_rotation_z(0.2)).moved(Vec3::new(x, y, z)));
+    }
+    p.cabin.add(blob(Vec3::new(0.17, 0.045, 0.64), 0.4).moved(Vec3::new(0.36, 0.955, 0.0)));
+    let rim = revolve(&[(0.170, 0.0), (0.180, 0.011), (0.190, 0.0), (0.180, -0.011), (0.170, 0.0)], 24, 70.0);
+    p.cabin.add(rim.turned(Quat::from_rotation_z(-0.4) * Quat::from_rotation_y(FRAC_PI_2)).moved(Vec3::new(0.13, 0.985, -0.36)));
+}
+
 /// Tyre, rim faces (machined), rim pockets and barrel (black); outer side towards +z.
 fn build_wheel() -> (Surf, Surf, Surf) {
     let tyre = [(0.222, -0.09), (0.232, -0.104), (0.258, -0.1125), (0.285, -0.111), (0.303, -0.103), (0.3125, -0.090), (0.3165, -0.070), (0.317, -0.030)];
@@ -847,36 +939,35 @@ fn build_wheel() -> (Surf, Surf, Surf) {
     // One wide groove, then the same shoulder again.
     prof.extend([(0.311, -0.026), (0.311, 0.026)]);
     prof.extend(tyre.iter().rev().map(|&(r, z)| (r, -z)));
-    let rubber = revolve(&prof, 34, 40.0);
-    let mut bright = revolve(&[(0.229, 0.094), (0.2295, 0.101), (0.225, 0.104), (0.219, 0.101), (0.216, 0.094)], 36, 35.0);
-    let mut dark = revolve(&[(0.216, 0.094), (0.208, 0.080), (0.203, 0.05), (0.203, -0.09), (0.222, -0.1)], 36, 35.0);
+    let rubber = revolve(&prof, 30, 40.0);
+    let mut bright = revolve(&[(0.229, 0.094), (0.2295, 0.101), (0.225, 0.104), (0.219, 0.101), (0.216, 0.094)], 32, 35.0);
+    let mut dark = revolve(&[(0.216, 0.094), (0.208, 0.080), (0.203, 0.05), (0.203, -0.09), (0.222, -0.1)], 24, 35.0);
 
     // The face is a dished disc; five rounded windows leave five broad spokes.
     let dish = |r: f32| curve(&[(0.0, 0.074), (0.05, 0.078), (0.10, 0.086), (0.16, 0.094), (0.217, 0.096)], r);
-    let disc: Vec<(f32, f32)> = (0..=7).map(|i| i as f32 / 7.0 * 0.217).map(|r| (r, dish(r))).collect();
-    let face = revolve(&disc, 40, 60.0);
+    let disc: Vec<(f32, f32)> = (0..=6).map(|i| i as f32 / 6.0 * 0.217).map(|r| (r, dish(r))).collect();
+    let face = revolve(&disc, 30, 60.0);
     // Folds the disc onto one fifth, centred on angle 0.
     let fifth = |q: Vec3, turn: f32| {
         let a = (q.y.atan2(q.x) + turn).rem_euclid(TAU / 5.0) - TAU / 10.0;
         Vec2::from_angle(a) * q.truncate().length()
     };
-    let window = [(0.098, -0.012), (0.098, 0.012), (0.165, 0.052), (0.187, 0.048), (0.193, 0.0), (0.187, -0.048), (0.165, -0.052)];
-    let (face, _, cut) = face.carve(1, |_, _| true, |q| poly(fifth(q, 0.0), &window, 0.011));
-    dark.add(walls(&cut, |_| Vec3::Z * -0.045));
-    // Black pocket down the middle of each spoke.
-    let pocket = [(0.088, -0.003), (0.088, 0.003), (0.170, 0.010), (0.170, -0.010)];
-    let (face, inn, cut) = face.carve(1, |_, _| true, |q| poly(fifth(q, TAU / 10.0), &pocket, 0.007));
-    dark.add(walls(&cut, |_| Vec3::Z * -0.012));
-    dark.add(inn.moved(Vec3::Z * -0.012));
+    let window = [(0.098, -0.010), (0.098, 0.010), (0.135, 0.038), (0.165, 0.043), (0.182, 0.028), (0.187, 0.0), (0.182, -0.028), (0.165, -0.043), (0.135, -0.038)];
+    // A black chamfer round each window, then its deep black wall.
+    let (face, edge, cut) = face.carve(1, |_, _| true, |q| poly(fifth(q, 0.0), &window, 0.022));
+    let (chamfer, _, inner) = edge.carve(0, |_, _| true, |q| poly(fifth(q, 0.0), &window, 0.015));
+    dark.add(walls(&cut, |_| Vec3::Z * -0.006));
+    dark.add(chamfer.moved(Vec3::Z * -0.006));
+    dark.add(walls(&inner, |_| Vec3::Z * -0.05));
     // Bolts' recess and centre cap.
-    let (face, hub, _) = face.carve(0, |_, _| true, |q| q.truncate().length() - 0.062);
+    let (face, hub, _) = face.carve(0, |_, _| true, |q| q.truncate().length() - 0.036);
     dark.add(hub);
     bright.add(face);
-    bright.add(revolve(&[(0.034, 0.070), (0.034, 0.086), (0.030, 0.089), (0.027, 0.087)], 28, 35.0));
-    dark.add(revolve(&[(0.027, 0.087), (0.0, 0.089)], 28, 35.0));
+    bright.add(revolve(&[(0.034, 0.070), (0.034, 0.086), (0.030, 0.089), (0.027, 0.087)], 20, 35.0));
+    dark.add(revolve(&[(0.027, 0.087), (0.0, 0.089)], 20, 35.0));
     for k in 0..5 {
-        let at = (Vec2::from_angle((k as f32 + 0.5) * TAU / 5.0) * 0.049).extend(0.0);
-        bright.add(revolve(&[(0.007, 0.07), (0.007, 0.083), (0.0, 0.084)], 8, 35.0).moved(at));
+        let at = (Vec2::from_angle((k as f32 + 0.5) * TAU / 5.0) * 0.056).extend(0.0);
+        dark.add(revolve(&[(0.0095, 0.0805), (0.0, 0.0812)], 10, 35.0).moved(at));
     }
     (rubber, bright, dark)
 }
@@ -891,22 +982,26 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
     // The shell stays one-sided, so the bonnet camera can look out through it.
     let one_sided = |m: StandardMaterial| StandardMaterial { double_sided: false, cull_mode: StandardMaterial::default().cull_mode, ..m };
 
-    let paint = mats.add(one_sided(coat(solid(Color::srgb(0.012, 0.012, 0.014), 0.4, 0.0))));
-    let glass = mats.add(one_sided(StandardMaterial { reflectance: 0.7, ..solid(Color::srgb(0.015, 0.02, 0.022), 0.03, 0.0) }));
+    let paint = mats.add(one_sided(StandardMaterial { reflectance: 0.15, ..coat(solid(Color::srgb(0.004, 0.004, 0.005), 0.4, 0.0)) }));
+    // Premultiplied keeps the reflections at full strength however clear the glass is.
+    let glass = mats.add(one_sided(StandardMaterial { reflectance: 0.6, alpha_mode: AlphaMode::Premultiplied, ..solid(Color::srgba(0.006, 0.009, 0.010, 0.74), 0.03, 0.0) }));
     let gloss = mats.add(one_sided(solid(Color::srgb(0.01, 0.01, 0.01), 0.22, 0.0)));
     let trim = mats.add(solid(Color::srgb(0.03, 0.03, 0.032), 0.75, 0.0));
     let comb = mats.add(StandardMaterial { base_color_texture: Some(HONEYCOMB), ..solid(Color::WHITE, 0.5, 0.0) });
     let red = mats.add(solid(Color::srgb(0.78, 0.015, 0.02), 0.35, 0.0));
     let chrome = mats.add(solid(Color::srgb(0.88, 0.89, 0.9), 0.12, 1.0));
-    let tail = mats.add(coat(glow(solid(Color::srgb(0.5, 0.005, 0.01), 0.25, 0.0), LinearRgba::rgb(0.32, 0.003, 0.004))));
-    let tail_clear = mats.add(coat(glow(solid(Color::srgb(0.85, 0.6, 0.6), 0.2, 0.0), LinearRgba::rgb(0.25, 0.08, 0.08))));
-    let lens = mats.add(StandardMaterial { alpha_mode: AlphaMode::Blend, ..one_sided(solid(Color::srgba(0.02, 0.025, 0.03, 0.12), 0.03, 0.0)) });
-    let housing = mats.add(solid(Color::srgb(0.5, 0.51, 0.53), 0.3, 0.8));
+    let tail = mats.add(coat(glow(solid(Color::srgb(0.5, 0.005, 0.01), 0.25, 0.0), LinearRgba::rgb(0.75, 0.006, 0.008))));
+    let tail_clear = mats.add(coat(glow(solid(Color::srgb(0.72, 0.62, 0.62), 0.15, 0.2), LinearRgba::rgb(0.03, 0.02, 0.02))));
+    let lens = mats.add(StandardMaterial { alpha_mode: AlphaMode::Premultiplied, ..one_sided(solid(Color::srgba(0.01, 0.012, 0.014, 0.10), 0.03, 0.0)) });
+    let housing = mats.add(solid(Color::srgb(0.46, 0.47, 0.49), 0.25, 0.8));
+    let tail_dark = mats.add(coat(glow(solid(Color::srgb(0.20, 0.004, 0.010), 0.2, 0.0), LinearRgba::rgb(0.02, 0.0, 0.001))));
+    let cabin = mats.add(solid(Color::srgb(0.055, 0.055, 0.06), 0.9, 0.0));
+    let lining = mats.add(one_sided(solid(Color::srgb(0.07, 0.07, 0.075), 0.95, 0.0)));
     let lamp = mats.add(glow(solid(Color::srgb(0.85, 0.88, 0.92), 0.08, 0.3), LinearRgba::rgb(0.45, 0.47, 0.5)));
     let plate = mats.add(solid(Color::srgb(0.9, 0.9, 0.88), 0.5, 0.0));
     let blue = mats.add(solid(Color::srgb(0.02, 0.12, 0.5), 0.5, 0.0));
     let rubber = mats.add(solid(Color::srgb(0.028, 0.028, 0.029), 0.88, 0.0));
-    let machined = mats.add(solid(Color::srgb(0.76, 0.77, 0.79), 0.28, 1.0));
+    let machined = mats.add(solid(Color::srgb(0.88, 0.885, 0.90), 0.30, 1.0));
     let wheel_black = mats.add(solid(Color::srgb(0.015, 0.015, 0.017), 0.35, 0.0));
     let steel = mats.add(solid(Color::srgb(0.45, 0.45, 0.46), 0.4, 1.0));
     let caliper_red = mats.add(solid(Color::srgb(0.7, 0.01, 0.015), 0.35, 0.0));
@@ -917,7 +1012,7 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
     // Wraps round the edge of the disc, on its trailing side.
     let caliper = blob(Vec3::new(0.034, 0.078, 0.036), 0.45).moved(Vec3::new(-0.142, 0.0, 0.004));
     if std::env::var("GTI_SHOT").is_ok() {
-        let sizes = [&p.paint, &p.glass, &p.gloss, &p.trim, &p.comb, &p.red, &p.chrome, &p.tail, &p.tail_clear, &p.lens, &p.housing, &p.lamp, &p.plate, &p.blue].map(|s| s.0.len());
+        let sizes = [&p.paint, &p.glass, &p.gloss, &p.trim, &p.comb, &p.red, &p.chrome, &p.tail, &p.tail_clear, &p.lens, &p.tail_dark, &p.cabin, &p.lining, &p.housing, &p.lamp, &p.plate, &p.blue].map(|s| s.0.len());
         info!("car model sizes {sizes:?}; wheel {:?}", [&tyre, &bright, &dark, &disc, &caliper].map(|s| s.0.len()));
         let body: usize = sizes.iter().sum();
         let wheel: usize = [&tyre, &bright, &dark, &disc, &caliper].iter().map(|s| s.0.len()).sum();
@@ -935,6 +1030,9 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
         (p.tail_clear, tail_clear),
         (p.lens, lens),
         (p.housing, housing),
+        (p.tail_dark, tail_dark),
+        (p.cabin, cabin),
+        (p.lining, lining),
         (p.lamp, lamp),
         (p.plate, plate),
         (p.blue, blue),
@@ -943,9 +1041,14 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
     let wheel = [(tyre, rubber), (bright, machined), (dark, wheel_black)].map(|(s, m)| (Mesh3d(meshes.add(s.mesh())), MeshMaterial3d(m)));
     let brake = [(disc, steel), (caliper, caliper_red)].map(|(s, m)| (Mesh3d(meshes.add(s.mesh())), MeshMaterial3d(m)));
 
+    // A soft dark patch where the body keeps the sky's light off the road.
+    let ground = mats.add(StandardMaterial { base_color_texture: Some(SHADOW), unlit: true, alpha_mode: AlphaMode::Blend, ..default() });
+    let patch = (Mesh3d(meshes.add(Plane3d::default().mesh().size(5.2, 2.9))), MeshMaterial3d(ground), NotShadowCaster, NotShadowReceiver, Transform::from_xyz(-0.2, 0.012, 0.0));
+
     commands
         .spawn((Transform::default(), Visibility::default(), car))
         .with_children(|root| {
+            root.spawn(patch);
             root.spawn((Body, Transform::default(), Visibility::default())).with_children(|b| {
                 for part in body {
                     b.spawn(part);
@@ -1014,7 +1117,7 @@ fn add_honeycomb(mut images: ResMut<Assets<Image>>) {
             };
             let d = [(0.0, 0.0), (1.732, 0.0), (0.0, 1.0), (1.732, 1.0), (0.866, 0.5)].iter().map(|&(a, b)| hex(Vec2::new(a, b))).fold(f32::MAX, f32::min);
             let rib = ((d - 0.39) / 0.04).clamp(0.0, 1.0);
-            let c = (3.0 + rib * 44.0) as u8;
+            let c = (3.0 + rib * 78.0) as u8;
             data.extend([c, c, c, 255]);
         }
     }
@@ -1029,16 +1132,58 @@ fn add_honeycomb(mut images: ResMut<Assets<Image>>) {
     let _ = images.insert(&HONEYCOMB, img);
 }
 
+/// The soft shadow: black, fading out past the car's outline.
+fn add_shadow(mut images: ResMut<Assets<Image>>) {
+    let (w, h) = (128usize, 72usize);
+    let mut data = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            // Metres from the middle; the plane is 5.2 x 2.9 m.
+            let p = Vec2::new((x as f32 + 0.5) / w as f32 - 0.5, (y as f32 + 0.5) / h as f32 - 0.5).abs() * Vec2::new(5.2, 2.9);
+            let d = (p - Vec2::new(1.75, 0.55)).max(Vec2::ZERO).length();
+            let k = (1.0 - d / 0.80).clamp(0.0, 1.0);
+            data.extend([0, 0, 0, (k * k * (3.0 - 2.0 * k) * 190.0) as u8]);
+        }
+    }
+    let img = Image::new(Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    let _ = images.insert(&SHADOW, img);
+}
+
+/// Smooth noise from 0 to 1 that repeats nowhere near the sizes used here.
+fn noise(p: Vec3) -> f32 {
+    let (i, f) = (p.floor(), p - p.floor());
+    let f = f * f * (3.0 - 2.0 * f);
+    let hash = |c: Vec3| ((c.dot(Vec3::new(127.1, 311.7, 74.7))).sin() * 43758.547).rem_euclid(1.0);
+    let mut v = 0.0;
+    for k in 0..8 {
+        let o = Vec3::new((k & 1) as f32, (k >> 1 & 1) as f32, (k >> 2 & 1) as f32);
+        let w = (Vec3::ONE - o) * (Vec3::ONE - f) + o * f;
+        v += hash(i + o) * w.x * w.y * w.z;
+    }
+    v
+}
+
 /// What the paint reflects in a direction: sky, a bright horizon, the sun, dark ground.
 fn sky_colour(d: Vec3) -> Vec3 {
-    let sun = Vec3::new(-0.55, 0.62, 0.5).normalize();
-    let horizon = Vec3::new(0.80, 0.86, 0.92);
-    let sky = horizon.lerp(Vec3::new(0.10, 0.24, 0.60), (d.y.max(0.0) / 0.95).powf(0.6).min(1.0));
-    let ground = Vec3::new(0.13, 0.145, 0.10).lerp(Vec3::new(0.035, 0.037, 0.036), (-d.y * 2.0).clamp(0.0, 1.0));
-    let c = ground.lerp(sky, ((d.y + 0.015) / 0.04).clamp(0.0, 1.0));
+    let sun = crate::SUN_DIR.normalize();
+    // The game's own sky, with more contrast so it reads in black paint.
+    let up = Vec3::new(d.x, d.y.max(0.0), d.z).normalize_or(Vec3::Y);
+    let drawn = crate::sky_colour(up);
+    let sky = Vec3::new(drawn.red, drawn.green, drawn.blue);
+    let sky = sky * (0.55 + 0.75 * sky.element_sum() / 3.0);
+    let ground = Vec3::new(0.34, 0.35, 0.35).lerp(Vec3::new(0.08, 0.082, 0.084), (-d.y * 1.3).clamp(0.0, 1.0));
+    // A village skyline all round: trees, with pale house walls between them.
+    let round = Vec3::new(d.x, 0.0, d.z).normalize_or_zero();
+    let trees = 0.04 + 0.08 * noise(round * 3.0 + 3.0);
+    let house = ((noise(round * 3.5 + 40.0) - 0.4) / 0.3).clamp(0.0, 1.0);
+    let top = trees + (0.085 - trees) * house;
+    let skyline = Vec3::new(0.10, 0.12, 0.085).lerp(Vec3::new(0.24, 0.22, 0.19), house);
+    let sky = skyline.lerp(sky, ((d.y - top) / 0.05).clamp(0.0, 1.0));
+    let c = ground.lerp(sky, ((d.y + 0.015) / 0.03).clamp(0.0, 1.0));
     let s = d.dot(sun).max(0.0);
-    let disc = ((s - 0.9988) / 0.0006).clamp(0.0, 1.0);
-    c + Vec3::new(1.0, 0.93, 0.8) * (disc * 60.0 + s.powf(350.0) * 2.5 + s.powf(24.0) * 0.35)
+    // Soft-edged and not too bright: a hard, hot spot leaves specks when Bevy blurs the map.
+    let disc = ((s - 0.9970) / 0.0025).clamp(0.0, 1.0);
+    c + Vec3::new(1.0, 0.90, 0.74) * (disc * 16.0 + s.powf(350.0) * 2.5)
 }
 
 /// A float as a 16-bit half (positive, ordinary values only).

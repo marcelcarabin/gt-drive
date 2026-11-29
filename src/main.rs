@@ -76,7 +76,7 @@ impl MapView {
 
 // Light: a clear late afternoon.
 /// Flat sky light, cd/m². Turn this down if something else (an environment map on the camera) starts lighting the shade.
-const AMBIENT_BRIGHTNESS: f32 = 2900.0;
+const AMBIENT_BRIGHTNESS: f32 = 1000.0;
 const SUN_LUX: f32 = 26_000.0;
 const EXPOSURE_EV100: f32 = 12.7;
 /// Towards the sun: west-south-west, about 30 degrees up.
