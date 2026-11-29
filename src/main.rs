@@ -876,7 +876,7 @@ fn hud(
         let place = m
             .places
             .iter()
-            .filter(|p| matches!(p.kind.as_str(), "suburb" | "village" | "neighbourhood" | "quarter" | "hamlet"))
+            .filter(|p| matches!(p.kind.as_str(), "suburb" | "village" | "hamlet"))
             .min_by(|a, b| a.pos.distance_squared(car.pos).total_cmp(&b.pos.distance_squared(car.pos)));
         let place = place.map(|p| p.name.clone()).unwrap_or_default();
         // Off the named roads, the district moves up into the big line.
