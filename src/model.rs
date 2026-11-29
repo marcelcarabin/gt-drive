@@ -30,9 +30,9 @@ const AXLE_F: f32 = 1.02;
 const AXLE_R: f32 = -1.56;
 const TRACK: f32 = 0.77;
 const ARCH_R: f32 = 0.352;
-/// Exhaust tips across the car. The brief asks for a pair on the left; a standard Mk6 GTI has
-/// one each side, which would be [-0.56, 0.56].
-const EXHAUSTS: [f32; 2] = [-0.56, -0.465];
+/// Exhaust tips across the car: one round tip at each end of the diffuser, as on the
+/// user's car (and every standard Mk6 GTI).
+const EXHAUSTS: [f32; 2] = [-0.56, 0.56];
 const SHADOW: Handle<Image> = uuid_handle!("0f3a8f5e-6d1c-4b0e-8a6e-52c7c1a9be02");
 const HONEYCOMB: Handle<Image> = uuid_handle!("6b1d5a52-2f0e-4a49-9a3e-7c50a4f3d601");
 /// Strength of the sky's light and reflections, in cd/m2. At the camera's exposure (ev100 12.7)
@@ -381,6 +381,8 @@ fn strokes(c: char) -> &'static [&'static [(f32, f32)]] {
         'M' => &[&[(0.0, 0.0), (0.0, 1.0), (0.5, 0.35), (1.0, 1.0), (1.0, 0.0)]],
         '8' => &[&[(0.5, 0.52), (0.15, 0.75), (0.5, 1.0), (0.85, 0.75), (0.5, 0.52), (0.05, 0.25), (0.5, 0.0), (0.95, 0.25), (0.5, 0.52)]],
         '5' => &[&[(0.9, 1.0), (0.15, 1.0), (0.1, 0.55), (0.6, 0.62), (0.95, 0.32), (0.6, 0.0), (0.05, 0.08)]],
+        '3' => &[&[(0.1, 0.9), (0.45, 1.0), (0.85, 0.85), (0.85, 0.62), (0.45, 0.52), (0.9, 0.38), (0.9, 0.12), (0.5, 0.0), (0.08, 0.1)]],
+        'V' => &[&[(0.0, 1.0), (0.5, 0.0), (1.0, 1.0)]],
         _ => &[],
     }
 }
@@ -911,7 +913,7 @@ fn build_body() -> Parts {
         sheet(&mut p.plate, -0.26, 0.26, 0.0);
         sheet(&mut p.blue, -0.26, -0.218, 0.0015);
         p.trim.add(blob(Vec3::new(0.005, 0.061, 0.266), 0.15).moved(at - n * 0.0065));
-        p.trim.add(text("TM 85 GTI", at + right * 0.02 + n * 0.002, right, n, 0.066, 0.011));
+        p.trim.add(text("TM 35 VIM", at + right * 0.02 + n * 0.002, right, n, 0.066, 0.011));
     }
     p
 }
