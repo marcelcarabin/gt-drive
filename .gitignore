@@ -1,0 +1,4 @@
+/target
+/data/*.pbf
+/data/*.geojsonseq
+/data/osm
