@@ -20,12 +20,12 @@ const TILE: f32 = 400.0;
 const PROUD: f32 = 0.02;
 /// Porches reach this far out from house walls, beyond the building outline.
 const PORCH: f32 = 2.0;
-/// The player's home pin (the main street), projected like main.rs does.
-const HOME_LATLON: (f64, f64) = (0.0, 0.0);
-/// No parked cars this close to home.
-const HOME_CAR_CLEAR: f32 = 25.0;
-/// No poles or fences this close to home (the car starts on the pin itself).
-const HOME_CLEAR: f32 = 12.0;
+/// The player's home pin (the main street) as (latitude, longitude).
+pub const HOME_PLOT_LATLON: (f64, f64) = (0.0, 0.0);
+/// The home plot is built by hand elsewhere: no prop reaches within this many metres of
+/// the pin. The one exception is the utility poles and lines along Strada Mare itself
+/// (without their lamps or cables to houses).
+pub const HOME_PLOT_RADIUS: f32 = 70.0;
 /// Heights of the ground things stand on: back gardens, and the gravel shoulder and verge.
 const GARDEN_Y: f32 = 0.03;
 const VERGE_Y: f32 = crate::world::layer::ROAD - 0.03;
@@ -449,6 +449,16 @@ fn v3(p: Vec2, y: f32) -> Vec3 {
     Vec3::new(p.x, y, p.y)
 }
 
+/// Does something reaching `reach` metres from `p` stay off the home plot?
+fn off_home_plot(home: Vec2, p: Vec2, reach: f32) -> bool {
+    p.distance(home) >= HOME_PLOT_RADIUS + reach
+}
+
+/// The same for something stretched from `a` to `b`.
+fn span_off_home_plot(home: Vec2, a: Vec2, b: Vec2, reach: f32) -> bool {
+    off_home_plot(home, closest_on_segment(home, a, b), reach)
+}
+
 /// Distance between the segments `a`-`b` and `c`-`d`.
 fn segment_gap(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f32 {
     if crossing(a, b, c, d).is_some() {
@@ -658,7 +668,7 @@ struct Site<'a> {
     map: &'a Map,
     streets: Streets,
     home: Vec2,
-    /// The home drive, the bus stop, sign posts and poles.
+    /// The bus stops, sign posts and poles.
     keep: Capsules,
     /// House paths and drives.
     paths: Capsules,
@@ -726,6 +736,8 @@ fn utility_poles(site: &mut Site, tiles: &mut Tiles) -> (usize, usize) {
         // Beside a ditch the poles stand between the shoulder and the near bank.
         let off = c.width / 2.0 + if ditched(c.kind, &c.name) { 1.45 } else { 2.2 };
         let mut last: Option<(Vec2, Vec2)> = None;
+        // Only the main street's own line may pass through the home plot.
+        let main_line = c.name == "Strada Mare";
         let mut s = 6.0 + 8.0 * hf(seed_at(c.pts[0], 1));
         let mut n = 0;
         while s < c.len() {
@@ -737,7 +749,7 @@ fn utility_poles(site: &mut Site, tiles: &mut Tiles) -> (usize, usize) {
             if !site.streets.clear(p, 0.5)
                 || building_close(map, p, 0.3)
                 || near_water(map, p)
-                || p.distance(site.home) < HOME_CLEAR
+                || !(main_line || off_home_plot(site.home, p, 0.7))
                 || site.keep.hits(p, 0.3)
                 || site.paths.hits(p, 0.2)
                 || !taken.claim(p, 14.0)
@@ -752,7 +764,7 @@ fn utility_poles(site: &mut Site, tiles: &mut Tiles) -> (usize, usize) {
             b.post(p, POLE_H, 0.18, 0.105, 7, shade(concrete, 0.9 + 0.2 * hf(seed)));
             let across = v3(right, 0.0);
             b.block(v3(p, POLE_H - 0.3), across, Vec3::new(0.62, 0.05, 0.05), arm);
-            if n % 2 == 0 {
+            if n % 2 == 0 && off_home_plot(site.home, p, 2.0) {
                 // The village street light: a bent steel arm out over the road.
                 lamps += 1;
                 let inward = -right;
@@ -777,7 +789,7 @@ fn utility_poles(site: &mut Site, tiles: &mut Tiles) -> (usize, usize) {
                 );
             }
             if let Some((prev, prev_right)) = last {
-                if prev.distance(p) < 80.0 {
+                if prev.distance(p) < 80.0 && (main_line || span_off_home_plot(site.home, prev, p, 0.6)) {
                     let w = tiles.at((prev + p) / 2.0, Layer::Wire);
                     // Keep the wires from crossing if the road's direction has swung round.
                     let flip = if prev_right.dot(right) < 0.0 { -1.0 } else { 1.0 };
@@ -806,7 +818,7 @@ fn utility_poles(site: &mut Site, tiles: &mut Tiles) -> (usize, usize) {
                         }
                     }
                 }
-                if let Some((dist, wall, h)) = best {
+                if let Some((dist, wall, h)) = best.filter(|b| span_off_home_plot(site.home, p, b.1, 0.2)) {
                     tiles.at(p, Layer::Wire).wire(v3(p, POLE_H - 1.0), v3(wall, h), 0.15 + dist * 0.012, 0.008, cable);
                 }
             }
@@ -1144,7 +1156,7 @@ fn yards(site: &mut Site, tiles: &mut Tiles, balls: &Balls) -> [usize; 3] {
                 && !site.trees.hits(at, r)
                 && !taken.hits(at, r)
                 && !near_water(map, at);
-            if !clear || at.distance(site.home) < HOME_CLEAR {
+            if !clear || !off_home_plot(site.home, at, 3.0) {
                 continue;
             }
             taken.spot(at, r);
@@ -1333,7 +1345,7 @@ fn front_garden(site: &Site, tiles: &mut Tiles, balls: &Balls, p: Vec2, seed: u6
     let pick = hf(seed ^ 1);
     let r = if pick < 0.08 { 1.1 } else { 0.5 };
     // Porches reach 1.9 m out from the walls.
-    if building_close(map, p, r + 1.2) || site.paths.hits(p, r) || !site.streets.clear(p, 3.0) || site.keep.hits(p, r) || site.trees.hits(p, r * 0.5) {
+    if !off_home_plot(site.home, p, 2.6) || building_close(map, p, r + 1.2) || site.paths.hits(p, r) || !site.streets.clear(p, 3.0) || site.keep.hits(p, r) || site.trees.hits(p, r * 0.5) {
         return;
     }
     match pick {
@@ -1360,7 +1372,7 @@ fn side_fence(site: &Site, tiles: &mut Tiles, from: Vec2, back: Vec2, seed: u64)
         let free = [a.lerp(b, 0.15), (a + b) / 2.0, b]
             .iter()
             .all(|&p| site.streets.clear(p, 1.3) && !building_close(site.map, p, 0.4) && !near_water(site.map, p));
-        if !free || site.paths.crosses(a, b, 0.7) || site.keep.crosses(a, b, 0.3) {
+        if !free || !span_off_home_plot(site.home, a, b, 0.45) || site.paths.crosses(a, b, 0.7) || site.keep.crosses(a, b, 0.3) {
             break;
         }
         fence_panel(tiles, a, b, plot);
@@ -1430,7 +1442,7 @@ fn fences(site: &mut Site, tiles: &mut Tiles, balls: &Balls) -> (usize, usize) {
                     && !site.keep.crosses(a, b, 0.15)
                     && !fenced.hits(mid, 0.9)
                     && !near_water(map, mid)
-                    && mid.distance(site.home) >= HOME_CLEAR
+                    && span_off_home_plot(site.home, a, b, 0.45)
             };
             let mut start = 0.0;
             let mut last_built = false;
@@ -1658,7 +1670,7 @@ fn sign_post(m: &mut Mb, p: Vec2, height: f32) {
 
 /// A sign goes here if there is room beside the road for it.
 fn sign_spot(site: &mut Site, p: Vec2) -> bool {
-    let ok = site.streets.clear(p, 0.35) && !building_close(site.map, p, 0.4) && !site.keep.hits(p, 0.4) && !site.paths.hits(p, 0.3) && !site.map.in_water(p) && p.distance(site.home) > 6.0;
+    let ok = site.streets.clear(p, 0.35) && !building_close(site.map, p, 0.4) && !site.keep.hits(p, 0.4) && !site.paths.hits(p, 0.3) && !site.map.in_water(p) && off_home_plot(site.home, p, 0.6);
     if ok {
         site.keep.spot(p, 0.3);
     }
@@ -1755,7 +1767,8 @@ fn hump_signs(site: &mut Site, tiles: &mut Tiles) -> usize {
     for bump in &map.bumps {
         // Both ways: `going` is the direction of the traffic being warned.
         for going in [bump.dir, -bump.dir] {
-            for back in [30.0, 26.0, 36.0, 22.0] {
+            // The farther ones are for humps next to the home plot.
+            for back in [30.0, 26.0, 36.0, 22.0, 44.0, 54.0, 66.0] {
                 let Some((q, d, road)) = map.nearest_road(bump.pos - going * back, 12.0) else { continue };
                 let d = if d.dot(going) < 0.0 { -d } else { d };
                 let p = q + d.perp() * (road.width / 2.0 + 1.2);
@@ -1874,7 +1887,8 @@ fn street_name_signs(site: &mut Site, tiles: &mut Tiles) -> usize {
             for extra in [1.1, 2.0] {
                 let sin = a.1.perp_dot(b.1).abs();
                 let p = *at + a.1 * sa * ((b.2 / 2.0 + extra) / sin) + b.1 * sb * ((a.2 / 2.0 + extra) / sin);
-                if sign_spot(site, p) && taken.claim(p, 30.0) {
+                // The plates stick out about 3 m from the post.
+                if off_home_plot(site.home, p, 3.5) && sign_spot(site, p) && taken.claim(p, 30.0) {
                     seen.insert((lo, hi));
                     count += 1;
                     let m = tiles.at(p, Layer::Solid);
@@ -1906,7 +1920,7 @@ fn locality_sign(site: &mut Site, tiles: &mut Tiles, near: Vec2, village: Vec2, 
             let half = text_width(name, h) / 2.0 + 0.2;
             let p = at + going.perp() * (road.width / 2.0 + 1.0 + half);
             let posts = [p - going.perp() * half * 0.7, p + going.perp() * half * 0.7];
-            if !posts.iter().all(|&s| site.streets.clear(s, 0.3) && !building_close(map, s, 0.4)) {
+            if !posts.iter().all(|&s| off_home_plot(site.home, s, 2.5) && site.streets.clear(s, 0.3) && !building_close(map, s, 0.4)) {
                 continue;
             }
             for s in posts {
@@ -2049,7 +2063,7 @@ fn bus_stops(site: &mut Site, tiles: &mut Tiles) -> usize {
                     !in_building(map, s) && site.streets.clear(s, 0.9) && !map.in_water(s)
                 })
             });
-            if !fits || p.distance(site.home) < HOME_CAR_CLEAR || segment_gap(p - d * 2.5, p + d * 3.0, street, site.home) < 6.0 {
+            if !fits || !off_home_plot(site.home, p, 6.0) {
                 continue;
             }
             shelter(tiles, p, d, -right);
@@ -2243,7 +2257,7 @@ impl CarPark {
     /// Parks a car if its footprint stays at least `road_gap` outside every road, off the
     /// things in `site.keep` and clear of buildings, water and other cars.
     fn try_park(&mut self, site: &Site, tiles: &mut Tiles, at: Vec2, way: Vec2, ground: f32, road_gap: f32) -> bool {
-        if at.distance(site.home) < HOME_CAR_CLEAR + 2.3 {
+        if !off_home_plot(site.home, at, 2.6) {
             return false;
         }
         let seed = seed_at(at, 30);
@@ -2328,21 +2342,17 @@ fn verge_parking(site: &Site, tiles: &mut Tiles, cars: &mut CarPark) {
 pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     let started = std::time::Instant::now();
     let map = &map.0;
-    let home = crate::proj(HOME_LATLON.0, HOME_LATLON.1);
+    let home = crate::proj(HOME_PLOT_LATLON.0, HOME_PLOT_LATLON.1);
     let drives = house_drives(map);
     let mut paths = Capsules::default();
     for d in &drives {
         paths.add(d.at, d.end, d.width / 2.0);
     }
-    // The gravel drive from Strada Mare up to the pin stays open.
-    let mut keep = Capsules::default();
-    let street = home_street_point(map, home);
-    keep.add(street, home + (home - street).normalize_or_zero() * 3.5, 3.0);
     let mut site = Site {
         map,
         streets: Streets::new(map),
         home,
-        keep,
+        keep: Capsules::default(),
         paths,
         drives,
         trees: garden_trees(map),
