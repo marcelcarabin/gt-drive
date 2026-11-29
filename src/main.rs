@@ -102,7 +102,7 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins(car::plugin)
+        .add_plugins((car::plugin, sound::plugin))
         .add_systems(Startup, (load_map, (world::build, home::build, props::build, setup, sound::setup)).chain())
         .add_systems(Update, (drive, car::update_model, follow_camera, sky_follow, hud, minimap, big_map, keys, sound::update, shots).chain())
         .run();
