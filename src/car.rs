@@ -180,6 +180,10 @@ impl Car {
         if !self.engine_on {
             throttle = 0.0;
         }
+        // Reverse stays slow (a parking crawl), so a tap of W brings you forward at once.
+        if self.gear == -1 && vx < -5.0 {
+            throttle = 0.0;
+        }
         self.throttle = throttle;
 
         self.steer_wheels(dt, c.steer, vx, vy, mu);
@@ -224,6 +228,11 @@ impl Car {
 
         // Loads on each axle, with weight moving under braking and acceleration.
         let wb = CG_FRONT + CG_REAR;
+        // Pressing the throttle while still rolling backward brakes the roll hard, then pulls
+        // forward, so W feels like forward at once instead of fighting the reverse momentum.
+        if self.gear >= 1 && vx < -0.2 && throttle > 0.1 {
+            brake = brake.max(0.9);
+        }
         let brake_force = brake * 12_500.0 * mu + if c.handbrake { 3800.0 * mu } else { 0.0 };
         let ax_est = ((drive - brake_force * vx.clamp(-1.0, 1.0)) / MASS).clamp(-mu * G, mu * G);
         let fz_f = (MASS * G * CG_REAR / wb - MASS * ax_est * 0.5 / wb).max(1500.0);
