@@ -137,6 +137,8 @@ pub struct Voice {
     slip: f32,
     volume: f32,
     crank: f32,
+    /// Eases 0->1 as the engine comes alive, so the launch has no harsh transient.
+    warm: f32,
     // Engine.
     starter: f32,
     cycle: f32,
@@ -175,6 +177,7 @@ impl Voice {
             slip: 0.0,
             volume: 0.0,
             crank: 0.0,
+            warm: 0.0,
             starter: 0.0,
             cycle: 0.0,
             slot: 0,
@@ -204,6 +207,9 @@ impl Voice {
             let k = 0.06;
             self.rpm += (Params::get(&p.rpm).clamp(0.0, REDLINE + 200.0) - self.rpm) * 0.25;
             self.crank += (Params::get(&p.crank) - self.crank) * 0.3;
+            // Fade the whole engine in over ~1 s when it comes alive; fade out fast when off.
+            let live = (self.rpm > 200.0 || self.crank > 0.5) as i32 as f32;
+            self.warm += (live - self.warm) * if live > 0.5 { 0.0022 } else { 0.03 };
             // A quick lift with boost up opens the blow-off valve.
             if self.throttle - throttle > 0.5 && self.boost > 0.45 && self.blow < 0.05 {
                 self.blow = self.boost;
@@ -265,7 +271,7 @@ impl Voice {
 
         let mix = engine + turbo + blow + road + wind + starter;
         // Soft limit, so a crash of everything at once doesn't clip harshly.
-        (mix * 2.2).tanh() * self.volume
+        (mix * 2.2).tanh() * self.volume * self.warm
     }
 }
 
