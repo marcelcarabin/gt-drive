@@ -231,10 +231,10 @@ impl Voice {
         }
         let load = 0.4 + 0.6 * self.throttle;
         let pulse = self.kick * ((-p * 5.0).exp() - (-p * 45.0).exp());
-        let roar = white * (-p * 3.5).exp() * (0.25 + 0.75 * self.throttle);
-        let x = pulse * load + roar * 0.45 * load;
+        let roar = white * (-p * 3.5).exp() * (0.35 + 0.35 * self.throttle);
+        let x = pulse * load + roar * 0.22 * load;
         let low = self.muffle.run(x);
-        let engine = low * 0.9 + self.body.run(x) * 1.6 + self.pipe.run(x) * 0.7 + self.rasp.run(x) * 0.35 * self.throttle;
+        let engine = low * 0.9 + self.body.run(x) * 1.6 + self.pipe.run(x) * 0.7 + self.rasp.run(x) * 0.14 * self.throttle;
         let engine = engine - self.dc.run(engine);
         let rev = ((self.rpm - IDLE) / (REDLINE - IDLE)).clamp(0.0, 1.0);
         let engine = engine * (0.8 + 0.3 * rev) * (0.6 + 0.4 * load);
