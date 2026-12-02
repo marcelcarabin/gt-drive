@@ -105,8 +105,8 @@ const FOG_END: f32 = 3800.0;
 
 fn main() {
     let shot = std::env::var("GTI_SHOT").ok();
-    App::new()
-        .insert_resource(ClearColor(HORIZON))
+    let mut app = App::new();
+    app.insert_resource(ClearColor(HORIZON))
         .insert_resource(GlobalAmbientLight { color: Color::srgb(0.82, 0.88, 1.0), brightness: AMBIENT_BRIGHTNESS, affects_lightmapped_meshes: true })
         .insert_resource(DirectionalLightShadowMap { size: 4096 })
         // Start unmuted; the browser still blocks audio until the first gesture, after which
@@ -127,8 +127,12 @@ fn main() {
         }))
         .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin))
         .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup), game::build).chain())
-        .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain())
-        .run();
+        .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain());
+    // GTI_DIAG prints frame time / FPS to the log, for the performance pass.
+    if std::env::var("GTI_DIAG").is_ok() {
+        app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));
+    }
+    app.run();
 }
 
 fn load_map(mut commands: Commands) {
