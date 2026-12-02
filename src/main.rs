@@ -2,6 +2,7 @@
 //! Map data © OpenStreetMap contributors (ODbL).
 
 mod car;
+mod daynight;
 mod fx;
 mod game;
 mod home;
@@ -127,8 +128,8 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, traffic::plugin, npc::plugin))
-        .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup, traffic::setup, npc::setup), game::build).chain())
+        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, traffic::plugin, npc::plugin, daynight::plugin))
+        .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup, traffic::setup, npc::setup), (game::build, daynight::setup)).chain())
         .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain());
     // GTI_DIAG prints frame time / FPS to the log, for the performance pass.
     if std::env::var("GTI_DIAG").is_ok() {
@@ -406,7 +407,7 @@ const MINI: f32 = 260.0;
 const MINI_METRES_PER_PX: f32 = 2.2;
 /// Width kept clear on the left of the big map for the list of places.
 const BIG_SIDE: f32 = 360.0;
-const HELP: &str = "Enter start/stop engine · W/S gas, brake · A/D steer · Space handbrake · drag mouse to look · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · [ ] minimap zoom · B time trial · N mute · F full screen";
+const HELP: &str = "Enter start/stop engine · W/S gas, brake · A/D steer · Space handbrake · drag mouse to look · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · [ ] minimap zoom · B time trial · L day/night · N mute · F full screen";
 /// How long the help stays up at the start, seconds.
 const HELP_SECONDS: f32 = 8.0;
 
@@ -498,7 +499,7 @@ struct BigAt {
     pin: Option<usize>,
 }
 #[derive(Component)]
-struct Sky;
+pub struct Sky;
 
 const SKY_PX: UVec2 = UVec2::new(2048, 640);
 /// The dome reaches this far below the horizon, radians.
