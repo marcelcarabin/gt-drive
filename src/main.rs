@@ -113,7 +113,13 @@ fn main() {
     let mut app = App::new();
     app.insert_resource(ClearColor(HORIZON))
         .insert_resource(GlobalAmbientLight { color: Color::srgb(0.82, 0.88, 1.0), brightness: AMBIENT_BRIGHTNESS, affects_lightmapped_meshes: true })
-        .insert_resource(DirectionalLightShadowMap { size: 4096 })
+        .insert_resource(DirectionalLightShadowMap {
+            // Smaller shadow map on the web so a single cascade fits WebGL2's memory.
+            #[cfg(target_arch = "wasm32")]
+            size: 2048,
+            #[cfg(not(target_arch = "wasm32"))]
+            size: 4096,
+        })
         // Start unmuted; the browser still blocks audio until the first gesture, after which
         // sound plays without pressing N. Muted only when taking a screenshot.
         .insert_resource(Muted(shot.is_some()))
@@ -305,18 +311,22 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     car::spawn(&mut commands, &mut meshes, &mut mats, c);
 
     commands.spawn((
-        // Browser bisect (2026-11-29): shadows off on wasm to test whether the 4096x4-cascade
-        // shadow map is the WebGL "Out of Memory" cause rather than scene geometry.
-        #[cfg(target_arch = "wasm32")]
-        DirectionalLight { illuminance: SUN_LUX, shadow_maps_enabled: false, color: Color::srgb(1.0, 0.90, 0.74), ..default() },
-        #[cfg(not(target_arch = "wasm32"))]
         DirectionalLight { illuminance: SUN_LUX, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.90, 0.74), ..default() },
         Transform::from_translation(SUN_DIR).looking_at(Vec3::ZERO, Vec3::Y),
         // The first cascade just covers the car and the road round it, so its shadow is crisp.
+        // On the web one short cascade keeps the car and nearby road shadowed within WebGL2's
+        // memory, instead of the native four that reach across the whole village.
+        #[cfg(target_arch = "wasm32")]
+        CascadeShadowConfigBuilder { num_cascades: 1, first_cascade_far_bound: 16.0, maximum_distance: 90.0, ..default() }.build(),
+        #[cfg(not(target_arch = "wasm32"))]
         CascadeShadowConfigBuilder { num_cascades: 4, first_cascade_far_bound: 16.0, maximum_distance: 450.0, ..default() }.build(),
     ));
     commands.spawn((
         Camera3d::default(),
+        // Drop MSAA on the web: 4x multisampling over the 2x retina framebuffer is a heavy WebGL2
+        // cost, and turning it off is the biggest frame-rate win available there.
+        #[cfg(target_arch = "wasm32")]
+        bevy::render::view::Msaa::Off,
         Projection::Perspective(PerspectiveProjection { fov: 62f32.to_radians(), near: 0.3, far: 8000.0, ..default() }),
         Exposure { ev100: EXPOSURE_EV100 },
         // A faint glow round the sun and the lamps, and a touch more colour.
