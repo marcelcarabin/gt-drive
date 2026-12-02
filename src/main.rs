@@ -136,8 +136,9 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, traffic::plugin, npc::plugin, daynight::plugin, garage::plugin, weather::plugin))
-        .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup, traffic::setup, npc::setup), (game::build, daynight::setup, garage::build)).chain())
+        // NPCs and traffic removed for now (user request 2026-12-02).
+        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, daynight::plugin, garage::plugin, weather::plugin))
+        .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup), (game::build, daynight::setup, garage::build)).chain())
         .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain());
     #[cfg(target_arch = "wasm32")]
     app.add_systems(Update, web_cull);
