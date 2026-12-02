@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::{HashMap, HashSet};
 
-const TILE: f32 = 400.0;
+const TILE: f32 = 1600.0;
 
 /// Heights of the flat layers, bottom to top, so they never fight for the same pixels.
 pub mod layer {
