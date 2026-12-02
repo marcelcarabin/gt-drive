@@ -408,7 +408,7 @@ const MINI: f32 = 260.0;
 const MINI_METRES_PER_PX: f32 = 2.2;
 /// Width kept clear on the left of the big map for the list of places.
 const BIG_SIDE: f32 = 360.0;
-const HELP: &str = "Enter start/stop engine · W/S gas, brake · A/D steer · Space handbrake · drag mouse to look · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · [ ] minimap zoom · B time trial · K garage · L day/night · N mute · F full screen";
+const HELP: &str = "Enter start/stop engine · W/S gas, brake · A/D steer · Space handbrake · drag mouse to look · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · [ ] minimap zoom · B time trial · K garage · L day/night · V look back · N mute · F full screen";
 /// How long the help stays up at the start, seconds.
 const HELP_SECONDS: f32 = 8.0;
 
@@ -862,7 +862,7 @@ fn orbit_input(time: Res<Time>, buttons: Res<ButtonInput<MouseButton>>, motion: 
     }
 }
 
-fn follow_camera(time: Res<Time>, ui: Res<Ui>, map: Res<MapRes>, orbit: Res<Orbit>, cars: Query<&Car>, mut cam: Query<(&mut Transform, &mut Projection), With<Camera3d>>, mut s: Local<ChaseCam>) {
+fn follow_camera(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, ui: Res<Ui>, map: Res<MapRes>, orbit: Res<Orbit>, cars: Query<&Car>, mut cam: Query<(&mut Transform, &mut Projection), With<Camera3d>>, mut s: Local<ChaseCam>) {
     let (Ok(car), Ok((mut t, mut proj))) = (cars.single(), cam.single_mut()) else { return };
     let dt = time.delta_secs().clamp(0.001, 0.05);
     let ease = |rate: f32| 1.0 - (-rate * dt).exp();
@@ -879,9 +879,13 @@ fn follow_camera(time: Res<Time>, ui: Res<Ui>, map: Res<MapRes>, orbit: Res<Orbi
     }
     s.pos = car.pos;
     s.time += dt;
+    // Hold V to glance back over the car.
+    let look_back = keys.pressed(KeyCode::KeyV);
     // In a slide, look partly where the car is going, so you can see it.
     let mut want = car.heading;
-    if car.speed() > 4.0 {
+    if look_back {
+        want += std::f32::consts::PI;
+    } else if car.speed() > 4.0 {
         want += (car.vel.dot(car.forward().perp()).atan2(car.speed()) * 0.4).clamp(-0.4, 0.4);
     }
     let turn = (want - s.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;

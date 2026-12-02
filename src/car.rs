@@ -211,6 +211,10 @@ impl Car {
             let rate = if shifting { 18.0 } else { 40.0 };
             self.rpm += (target - self.rpm) * (dt * rate).min(1.0);
             let limiter = if target >= REDLINE { 0.0 } else { 1.0 };
+            // Rev limiter: on the cut, knock the revs down so the needle and note flutter.
+            if limiter == 0.0 && self.rpm >= REDLINE - 20.0 {
+                self.rpm -= 220.0;
+            }
             // A twin-clutch box: a short dip in pull during a shift, never a dead gap.
             let dip = if shifting { 0.35 } else { 1.0 };
             drive = torque_at(self.rpm) * throttle * limiter * dip * ratio * 0.9 / WHEEL_R * self.power;
