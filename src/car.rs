@@ -77,6 +77,9 @@ pub struct Car {
     /// 1 is full rear grip; the handbrake takes it away and it comes back gradually.
     rear_grip: f32,
     last_safe: Vec2,
+    /// Garage tuning multipliers, 1.0 stock: engine power and tyre grip.
+    pub power: f32,
+    pub grip: f32,
 }
 
 impl Car {
@@ -106,6 +109,8 @@ impl Car {
             skid: 0.0,
             rear_grip: 1.0,
             last_safe: pos,
+            power: 1.0,
+            grip: 1.0,
         }
     }
 
@@ -118,8 +123,8 @@ impl Car {
     }
 
     pub fn place(&mut self, pos: Vec2, heading: f32) {
-        let (engine_on, automatic) = (self.engine_on, self.automatic);
-        *self = Car { automatic, ..Car::new(pos, heading) };
+        let (engine_on, automatic, power, grip) = (self.engine_on, self.automatic, self.power, self.grip);
+        *self = Car { automatic, power, grip, ..Car::new(pos, heading) };
         // Keep the engine as it was: a jump shouldn't stall a running car.
         if engine_on {
             self.engine_on = true;
@@ -208,7 +213,7 @@ impl Car {
             let limiter = if target >= REDLINE { 0.0 } else { 1.0 };
             // A twin-clutch box: a short dip in pull during a shift, never a dead gap.
             let dip = if shifting { 0.35 } else { 1.0 };
-            drive = torque_at(self.rpm) * throttle * limiter * dip * ratio * 0.9 / WHEEL_R;
+            drive = torque_at(self.rpm) * throttle * limiter * dip * ratio * 0.9 / WHEEL_R * self.power;
             // Engine braking off the throttle, stronger the higher the revs and the lower the gear.
             let lift = (1.0 - throttle / 0.15).max(0.0);
             if coupled > IDLE + 100.0 {
@@ -242,7 +247,7 @@ impl Car {
         let fz_r = (MASS * G * CG_FRONT / wb + MASS * ax_est * 0.5 / wb).max(1500.0);
 
         // Front tyres both drive and steer: drive force capped by their grip.
-        let traction = mu * TRACTION * fz_f;
+        let traction = mu * TRACTION * fz_f * self.grip;
         let wheelspin = (drive.abs() > traction && throttle > 0.5 && vx.abs() < 15.0) as i32 as f32;
         // A clutch dumped open by the handbrake: the engine can't fight the locked rears.
         let drive = drive.clamp(-traction, traction) * if c.handbrake { 0.2 } else { 1.0 };
@@ -263,8 +268,8 @@ impl Car {
         self.slip_rear = ar;
         // The front's grip is shared between driving and turning.
         let front_left = (1.0 - (drive / traction).powi(2)).max(0.0).sqrt().max(0.55);
-        let fy_f = tyre(af, STIFF_FRONT, mu * GRIP_FRONT * fz_f * front_left);
-        let fy_r = tyre(ar, STIFF_REAR, mu * GRIP_REAR * fz_r * self.rear_grip);
+        let fy_f = tyre(af, STIFF_FRONT, mu * GRIP_FRONT * fz_f * front_left * self.grip);
+        let fy_r = tyre(ar, STIFF_REAR, mu * GRIP_REAR * fz_r * self.rear_grip * self.grip);
         self.slip = (af.abs().max(ar.abs()) - 0.11).max(0.0) * vx.abs().min(25.0) / 25.0 + wheelspin * 0.5;
 
         let drag = DRAG * vx * vx.abs() + rolling * vx.clamp(-1.0, 1.0);

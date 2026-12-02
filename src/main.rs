@@ -5,6 +5,7 @@ mod car;
 mod daynight;
 mod fx;
 mod game;
+mod garage;
 mod home;
 mod map;
 mod npc;
@@ -128,8 +129,8 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, traffic::plugin, npc::plugin, daynight::plugin))
-        .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup, traffic::setup, npc::setup), (game::build, daynight::setup)).chain())
+        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, traffic::plugin, npc::plugin, daynight::plugin, garage::plugin))
+        .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup, traffic::setup, npc::setup), (game::build, daynight::setup, garage::build)).chain())
         .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain());
     // GTI_DIAG prints frame time / FPS to the log, for the performance pass.
     if std::env::var("GTI_DIAG").is_ok() {
@@ -407,7 +408,7 @@ const MINI: f32 = 260.0;
 const MINI_METRES_PER_PX: f32 = 2.2;
 /// Width kept clear on the left of the big map for the list of places.
 const BIG_SIDE: f32 = 360.0;
-const HELP: &str = "Enter start/stop engine · W/S gas, brake · A/D steer · Space handbrake · drag mouse to look · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · [ ] minimap zoom · B time trial · L day/night · N mute · F full screen";
+const HELP: &str = "Enter start/stop engine · W/S gas, brake · A/D steer · Space handbrake · drag mouse to look · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · [ ] minimap zoom · B time trial · K garage · L day/night · N mute · F full screen";
 /// How long the help stays up at the start, seconds.
 const HELP_SECONDS: f32 = 8.0;
 
@@ -756,10 +757,10 @@ impl Scripted {
     }
 }
 
-fn drive(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, map: Res<MapRes>, ui: Res<Ui>, mut cars: Query<&mut Car>, mut scripted: Local<Scripted>) {
+fn drive(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, map: Res<MapRes>, ui: Res<Ui>, garage: Res<garage::Garage>, mut cars: Query<&mut Car>, mut scripted: Local<Scripted>) {
     let Ok(mut car) = cars.single_mut() else { return };
     let dt = time.delta_secs().min(0.05);
-    let c = if ui.show_map { Controls::default() } else { scripted.controls(dt, &car).unwrap_or_else(|| controls(&keys)) };
+    let c = if ui.show_map || garage.open { Controls::default() } else { scripted.controls(dt, &car).unwrap_or_else(|| controls(&keys)) };
     // The hardest knock of this frame, for the crash sound and the camera.
     car.impact = 0.0;
     // Small fixed steps keep the tyres stable.

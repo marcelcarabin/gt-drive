@@ -1077,8 +1077,8 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
         info!("car model: {} triangles (body {body}, each wheel {wheel})", body + wheel * 4);
     }
     let body = [
-        (p.paint, paint),
-        (p.glass, glass),
+        (p.paint, paint.clone()),
+        (p.glass, glass.clone()),
         (p.gloss, gloss),
         (p.trim, trim),
         (p.comb, comb),
@@ -1098,17 +1098,24 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
     .map(|(s, m)| (Mesh3d(meshes.add(s.mesh())), MeshMaterial3d(m), Transform::from_xyz(0.0, -DROP, 0.0)));
     // Clear, so it must not shade the inside of the lamps.
     let clear = (Mesh3d(meshes.add(p.lens.mesh())), MeshMaterial3d(lens), NotShadowCaster, Transform::from_xyz(0.0, -DROP, 0.0));
-    let wheel = [(tyre, rubber), (bright, silver), (dark, wheel_black)].map(|(s, m)| (Mesh3d(meshes.add(s.mesh())), MeshMaterial3d(m)));
+    let wheel = [(tyre, rubber), (bright, silver.clone()), (dark, wheel_black)].map(|(s, m)| (Mesh3d(meshes.add(s.mesh())), MeshMaterial3d(m)));
     let brake = [(disc, steel), (caliper, caliper_red)].map(|(s, m)| (Mesh3d(meshes.add(s.mesh())), MeshMaterial3d(m)));
 
     // A soft dark patch where the body keeps the sky's light off the road.
     let ground = mats.add(StandardMaterial { base_color_texture: Some(SHADOW), unlit: true, alpha_mode: AlphaMode::Blend, ..default() });
     let patch = (Mesh3d(meshes.add(Plane3d::default().mesh().size(5.2, 2.9))), MeshMaterial3d(ground), NotShadowCaster, NotShadowReceiver, Transform::from_xyz(-0.2, 0.012, 0.0));
 
+    // Neon underglow strip, hidden until the garage turns it on.
+    let neon_mat = mats.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(0.0, 1.6, 2.4), ..default() });
+    let neon = (crate::garage::Neon, Mesh3d(meshes.add(Plane3d::default().mesh().size(4.4, 1.8))), MeshMaterial3d(neon_mat.clone()), NotShadowCaster, NotShadowReceiver, Visibility::Hidden, Transform::from_xyz(-0.15, 0.06, 0.0));
+    // Let the garage recolour paint, rims, glass and the neon live.
+    commands.insert_resource(crate::garage::CarMats { paint: paint.clone(), rims: silver.clone(), glass: glass.clone(), neon: neon_mat });
+
     commands
         .spawn((Transform::default(), Visibility::default(), car))
         .with_children(|root| {
             root.spawn(patch);
+            root.spawn(neon);
             root.spawn((Body, Transform::default(), Visibility::default())).with_children(|b| {
                 for part in body {
                     b.spawn(part);

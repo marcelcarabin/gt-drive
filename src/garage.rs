@@ -1,0 +1,237 @@
+//! The garage: press K to open a panel and customise the car — paint colour and finish, rim
+//! colour, window tint, neon underglow, and engine/grip tuning. Changes apply live.
+
+use crate::car::Car;
+use crate::Ui;
+use bevy::prelude::*;
+
+/// Material handles the garage recolours, inserted by the car's spawn.
+#[derive(Resource)]
+pub struct CarMats {
+    pub paint: Handle<StandardMaterial>,
+    pub rims: Handle<StandardMaterial>,
+    pub glass: Handle<StandardMaterial>,
+    pub neon: Handle<StandardMaterial>,
+}
+
+/// Tags the underglow strip so its visibility can be toggled.
+#[derive(Component)]
+pub struct Neon;
+
+/// Paint colours: name and sRGB. The first is the stock near-black.
+const PAINTS: [(&str, u8, u8, u8); 9] = [
+    ("Deep Black", 5, 5, 6),
+    ("Pure White", 232, 234, 238),
+    ("Tornado Red", 190, 20, 24),
+    ("Reflex Silver", 150, 154, 160),
+    ("Shadow Blue", 28, 52, 110),
+    ("Sunflower", 232, 184, 30),
+    ("Viper Green", 70, 150, 40),
+    ("Lava Orange", 232, 96, 20),
+    ("Ultraviolet", 120, 48, 170),
+];
+/// Finish: name, metallic, roughness.
+const FINISHES: [(&str, f32, f32); 3] = [("Gloss", 0.0, 0.15), ("Metallic", 0.75, 0.35), ("Matte", 0.0, 0.78)];
+const RIMS: [(&str, u8, u8, u8); 5] = [("Silver", 154, 156, 160), ("Black", 20, 20, 22), ("Gold", 190, 150, 50), ("White", 220, 220, 224), ("Bronze", 130, 90, 50)];
+/// Tint: name and glass alpha (0.74 stock, higher is darker).
+const TINTS: [(&str, f32); 4] = [("None", 0.74), ("Light", 0.84), ("Medium", 0.92), ("Limo", 0.97)];
+/// Neon colours as emissive rgb.
+const NEONS: [(&str, f32, f32, f32); 6] = [("Cyan", 0.0, 1.6, 2.4), ("Pink", 2.4, 0.2, 1.4), ("Green", 0.2, 2.4, 0.3), ("Red", 2.6, 0.1, 0.1), ("Blue", 0.2, 0.4, 2.8), ("White", 1.8, 1.8, 2.0)];
+
+#[derive(Resource)]
+pub struct Garage {
+    pub open: bool,
+    paint: usize,
+    finish: usize,
+    rim: usize,
+    tint: usize,
+    neon_on: bool,
+    neon: usize,
+    power: f32,
+    grip: f32,
+}
+
+impl Default for Garage {
+    fn default() -> Garage {
+        Garage { open: false, paint: 0, finish: 0, rim: 0, tint: 0, neon_on: false, neon: 0, power: 1.0, grip: 1.0 }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Paint(usize),
+    Finish(usize),
+    Rim(usize),
+    Tint(usize),
+    NeonToggle,
+    Neon(usize),
+    Power(f32),
+    Grip(f32),
+    Reset,
+}
+
+#[derive(Component)]
+struct GButton(Action);
+#[derive(Component)]
+struct GaragePanel;
+#[derive(Component)]
+struct TuneText;
+
+const PANEL: Color = Color::srgba(0.03, 0.04, 0.06, 0.92);
+const RED: Color = Color::srgb(0.86, 0.07, 0.10);
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Garage>().add_systems(Update, (toggle, click, apply).chain());
+}
+
+pub fn build(mut commands: Commands, ui: Res<Ui>, mut garage: ResMut<Garage>) {
+    // Self-check: GTI_GARAGE opens the panel with a loud preset so a screenshot shows it.
+    if std::env::var("GTI_GARAGE").is_ok() {
+        *garage = Garage { open: true, paint: 2, finish: 1, rim: 2, tint: 2, neon_on: true, neon: 1, power: 1.25, grip: 1.15 };
+    }
+    let tf = |s: f32| TextFont { font: ui.font.clone().into(), font_size: bevy::text::FontSize::Px(s), ..default() };
+    let root = commands
+        .spawn((
+            GaragePanel,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Px(360.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::all(Val::Px(22.0)),
+                ..default()
+            },
+            BackgroundColor(PANEL),
+            Visibility::Hidden,
+            GlobalZIndex(20),
+        ))
+        .id();
+    commands.entity(root).with_children(|p| {
+        p.spawn((Text::new("GARAGE"), tf(32.0), TextColor(Color::WHITE)));
+        p.spawn((Text::new("K or Esc to close · drag mouse to spin"), tf(14.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.6))));
+
+        row(p, &tf, "Paint", PAINTS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Paint(i), Color::srgb_u8(r, g, b))).collect());
+        row(p, &tf, "Finish", FINISHES.iter().enumerate().map(|(i, _)| (Action::Finish(i), Color::srgb(0.3, 0.3, 0.34))).collect());
+        row(p, &tf, "Rims", RIMS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Rim(i), Color::srgb_u8(r, g, b))).collect());
+        row(p, &tf, "Window tint", TINTS.iter().enumerate().map(|(i, &(_, a))| (Action::Tint(i), Color::srgba(0.1, 0.12, 0.14, a))).collect());
+        row(p, &tf, "Neon", std::iter::once((Action::NeonToggle, Color::srgb(0.4, 0.4, 0.4))).chain(NEONS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Neon(i), Color::srgb(r.min(1.0), g.min(1.0), b.min(1.0))))).collect());
+
+        // Finish labels, since the swatches all look alike.
+        p.spawn((Text::new("Finish: Gloss / Metallic / Matte"), tf(13.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.5))));
+
+        p.spawn((Text::new("Tuning"), tf(20.0), TextColor(Color::WHITE), Node { margin: UiRect::top(Val::Px(10.0)), ..default() }));
+        p.spawn(Node { column_gap: Val::Px(8.0), align_items: AlignItems::Center, ..default() }).with_children(|r| {
+            step_button(r, &tf, "Power -", Action::Power(-0.05));
+            step_button(r, &tf, "Power +", Action::Power(0.05));
+            step_button(r, &tf, "Grip -", Action::Grip(-0.05));
+            step_button(r, &tf, "Grip +", Action::Grip(0.05));
+        });
+        p.spawn((TuneText, Text::new(""), tf(16.0), TextColor(Color::srgb(1.0, 0.82, 0.45))));
+
+        p.spawn(Node { margin: UiRect::top(Val::Px(10.0)), ..default() }).with_children(|r| {
+            step_button(r, &tf, "Reset to stock", Action::Reset);
+        });
+    });
+}
+
+/// A labelled row of clickable swatches.
+fn row(p: &mut ChildSpawnerCommands, tf: &impl Fn(f32) -> TextFont, label: &str, items: Vec<(Action, Color)>) {
+    p.spawn((Text::new(label), tf(16.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.85)), Node { margin: UiRect::top(Val::Px(6.0)), ..default() }));
+    p.spawn(Node { column_gap: Val::Px(6.0), flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..default() }).with_children(|rowp| {
+        for (action, col) in items {
+            rowp.spawn((
+                GButton(action),
+                Interaction::default(),
+                Node { width: Val::Px(30.0), height: Val::Px(26.0), border: UiRect::all(Val::Px(2.0)), ..default() },
+                BackgroundColor(col),
+                BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.35)),
+            ));
+        }
+    });
+}
+
+fn step_button(r: &mut ChildSpawnerCommands, tf: &impl Fn(f32) -> TextFont, label: &str, action: Action) {
+    r.spawn((GButton(action), Interaction::default(), Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)), border: UiRect::all(Val::Px(1.0)), ..default() }, BackgroundColor(Color::srgba(0.15, 0.17, 0.2, 1.0)), BorderColor::all(RED)))
+        .with_children(|b| {
+            b.spawn((Text::new(label), tf(14.0), TextColor(Color::WHITE)));
+        });
+}
+
+fn toggle(keys: Res<ButtonInput<KeyCode>>, mut garage: ResMut<Garage>) {
+    if keys.just_pressed(KeyCode::KeyK) {
+        garage.open = !garage.open;
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        garage.open = false;
+    }
+}
+
+fn click(inter: Query<(&Interaction, &GButton), Changed<Interaction>>, mut garage: ResMut<Garage>) {
+    for (i, b) in &inter {
+        if *i != Interaction::Pressed {
+            continue;
+        }
+        match b.0 {
+            Action::Paint(n) => garage.paint = n,
+            Action::Finish(n) => garage.finish = n,
+            Action::Rim(n) => garage.rim = n,
+            Action::Tint(n) => garage.tint = n,
+            Action::NeonToggle => garage.neon_on = !garage.neon_on,
+            Action::Neon(n) => {
+                garage.neon = n;
+                garage.neon_on = true;
+            }
+            Action::Power(d) => garage.power = (garage.power + d).clamp(0.75, 1.4),
+            Action::Grip(d) => garage.grip = (garage.grip + d).clamp(0.8, 1.3),
+            Action::Reset => *garage = Garage::default(),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply(
+    garage: Res<Garage>,
+    mats_res: Option<Res<CarMats>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut cars: Query<&mut Car>,
+    mut neon: Query<&mut Visibility, With<Neon>>,
+    mut panel: Query<&mut Visibility, (With<GaragePanel>, Without<Neon>)>,
+    mut tune: Query<&mut Text, With<TuneText>>,
+) {
+    if let Ok(mut v) = panel.single_mut() {
+        *v = if garage.open { Visibility::Inherited } else { Visibility::Hidden };
+    }
+    if let Some(cm) = mats_res {
+        if let Some(mut m) = mats.get_mut(&cm.paint) {
+            let (_, r, g, b) = PAINTS[garage.paint];
+            let (_, metallic, rough) = FINISHES[garage.finish];
+            m.base_color = Color::srgb_u8(r, g, b);
+            m.metallic = metallic;
+            m.perceptual_roughness = rough;
+        }
+        if let Some(mut m) = mats.get_mut(&cm.rims) {
+            let (_, r, g, b) = RIMS[garage.rim];
+            m.base_color = Color::srgb_u8(r, g, b);
+        }
+        if let Some(mut m) = mats.get_mut(&cm.glass) {
+            m.base_color = Color::srgba(0.006, 0.009, 0.010, TINTS[garage.tint].1);
+        }
+        if let Some(mut m) = mats.get_mut(&cm.neon) {
+            let (_, r, g, b) = NEONS[garage.neon];
+            m.emissive = LinearRgba::rgb(r, g, b);
+        }
+    }
+    if let Ok(mut v) = neon.single_mut() {
+        *v = if garage.neon_on { Visibility::Inherited } else { Visibility::Hidden };
+    }
+    if let Ok(mut car) = cars.single_mut() {
+        car.power = garage.power;
+        car.grip = garage.grip;
+    }
+    if let Ok(mut t) = tune.single_mut() {
+        t.0 = format!("Power {:.0}%   Grip {:.0}%", garage.power * 100.0, garage.grip * 100.0);
+    }
+}
