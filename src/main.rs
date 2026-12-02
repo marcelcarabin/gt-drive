@@ -24,7 +24,9 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::image::ImageSampler;
+use bevy::camera::RenderTarget;
 #[cfg(not(target_arch = "wasm32"))]
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::render::view::ColorGrading;
@@ -140,6 +142,7 @@ fn main() {
         .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, daynight::plugin, garage::plugin, weather::plugin))
         .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup), (game::build, daynight::setup, garage::build)).chain())
         .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain());
+    app.add_systems(Update, scale_scene_target);
     #[cfg(target_arch = "wasm32")]
     app.add_systems(Update, web_cull);
     // GTI_DIAG prints frame time / FPS to the log, for the performance pass.
@@ -151,6 +154,37 @@ fn main() {
 
 fn load_map(mut commands: Commands) {
     commands.insert_resource(MapRes(Map::load(&map_bytes())));
+}
+
+/// The fraction of the window resolution the 3D scene is rendered at. winit-web locks the
+/// framebuffer at 2x retina and ignores scale_factor_override, so the only way to spend fewer
+/// GPU pixels is to render the scene into a smaller offscreen image and upscale it; the HUD
+/// stays crisp on a second full-res camera. 1.0 on native (no fill-rate problem there).
+#[cfg(target_arch = "wasm32")]
+const RENDER_SCALE: f32 = 0.62;
+#[cfg(not(target_arch = "wasm32"))]
+const RENDER_SCALE: f32 = 1.0;
+
+/// Handle to the offscreen image the 3D camera renders into (see RENDER_SCALE).
+#[derive(Resource)]
+pub struct SceneTarget(pub Handle<Image>);
+
+/// Keep the offscreen scene image at window-physical-size * RENDER_SCALE. Runs every frame and
+/// resizes only on an actual change, because on wasm (fit_canvas_to_parent) WindowResized is
+/// unreliable and can miss the initial sizing.
+fn scale_scene_target(windows: Query<&Window>, target: Res<SceneTarget>, mut images: ResMut<Assets<Image>>) {
+    let Ok(win) = windows.single() else { return };
+    let (pw, ph) = (win.physical_width(), win.physical_height());
+    if pw == 0 || ph == 0 {
+        return;
+    }
+    let w = ((pw as f32 * RENDER_SCALE) as u32).max(1);
+    let h = ((ph as f32 * RENDER_SCALE) as u32).max(1);
+    let Some(mut img) = images.get_mut(&target.0) else { return };
+    let s = img.texture_descriptor.size;
+    if s.width != w || s.height != h {
+        img.resize(Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+    }
 }
 
 /// Web build only: the distance past which this mesh is hidden. Stands in for VisibilityRange,
@@ -322,11 +356,29 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
         #[cfg(not(target_arch = "wasm32"))]
         CascadeShadowConfigBuilder { num_cascades: 4, first_cascade_far_bound: 16.0, maximum_distance: 450.0, ..default() }.build(),
     ));
+    // Offscreen image the 3D scene renders into, upscaled to the window for the HUD's sake.
+    // Starts at a sane size; a system resizes it to window * RENDER_SCALE every frame.
+    let mut scene_img = Image::new_fill(
+        Extent3d { width: 1280, height: 800, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        &[0, 0, 0, 255],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    scene_img.texture_descriptor.usage =
+        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
+    scene_img.sampler = ImageSampler::linear();
+    let scene_target = images.add(scene_img);
+    commands.insert_resource(SceneTarget(scene_target.clone()));
+
     commands.spawn((
         Camera3d::default(),
-        // Drop MSAA on the web: 4x multisampling over the 2x retina framebuffer is a heavy WebGL2
-        // cost, and turning it off is the biggest frame-rate win available there.
-        #[cfg(target_arch = "wasm32")]
+        // Render the 3D scene into the offscreen image, not the window; the Camera2d below puts it
+        // on screen upscaled, with the HUD crisp on top. RenderTarget is its own component in 0.20.
+        Camera { order: 0, ..default() },
+        RenderTarget::Image(scene_target.clone().into()),
+        // MSAA off: on the web the 2x fill is costly, and resolving multisampling into a sampled
+        // offscreen texture is an extra WebGL2 path; native cost is trivial either way.
         bevy::render::view::Msaa::Off,
         Projection::Perspective(PerspectiveProjection { fov: 62f32.to_radians(), near: 0.3, far: 8000.0, ..default() }),
         Exposure { ev100: EXPOSURE_EV100 },
@@ -340,6 +392,16 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
             falloff: FogFalloff::Linear { start: FOG_START, end: FOG_END },
         },
         Transform::from_xyz(start.1.x - 8.0, 3.0, start.1.y).looking_at(Vec3::new(start.1.x, 1.0, start.1.y), Vec3::Y),
+    ));
+    // Full-res window camera: draws the upscaled scene image, then the HUD on top. IsDefaultUiCamera
+    // routes every HUD node here (not into the low-res scene image), so the HUD stays crisp.
+    commands.spawn((Camera2d, Camera { order: 1, ..default() }, IsDefaultUiCamera));
+    // The scene image, stretched to fill the window behind the HUD. Percent sizing makes it
+    // independent of the image's pixel count, so the upscale just follows the window.
+    commands.spawn((
+        ImageNode::new(scene_target),
+        Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+        GlobalZIndex(i32::MIN),
     ));
     sky(&mut commands, &mut meshes, &mut mats, &mut images);
 
