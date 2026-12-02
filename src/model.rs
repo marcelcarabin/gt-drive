@@ -1035,6 +1035,21 @@ fn build_rim(spokes: usize) -> Surf {
     bright
 }
 
+/// The optional body kit: side skirts, a front splitter and a rear diffuser, all in gloss black.
+/// One mesh, parented to the body and hidden until the garage turns it on.
+fn build_kit() -> Surf {
+    let mut s = Surf::default();
+    // Side skirts: a long low blade along each sill.
+    for z in [-0.86f32, 0.86] {
+        s.add(blob(Vec3::new(1.15, 0.05, 0.05), 0.2).moved(Vec3::new(-0.35, 0.12, z)));
+    }
+    // Front splitter: a wide thin lip under the nose.
+    s.add(blob(Vec3::new(0.12, 0.03, 0.80), 0.2).moved(Vec3::new(1.66, 0.11, 0.0)));
+    // Rear diffuser: a deeper blade under the tail.
+    s.add(blob(Vec3::new(0.14, 0.06, 0.62), 0.2).moved(Vec3::new(-2.12, 0.13, 0.0)));
+    s
+}
+
 // ---------------------------------------------------------------- spawning
 
 pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, car: Car) -> Entity {
@@ -1049,6 +1064,7 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
     // Premultiplied keeps the reflections at full strength however clear the glass is.
     let glass = mats.add(one_sided(StandardMaterial { reflectance: 0.6, alpha_mode: AlphaMode::Premultiplied, ..solid(Color::srgba(0.006, 0.009, 0.010, 0.74), 0.03, 0.0) }));
     let gloss = mats.add(one_sided(solid(Color::srgb(0.01, 0.01, 0.01), 0.22, 0.0)));
+    let kit_mat = mats.add(solid(Color::srgb(0.012, 0.012, 0.013), 0.3, 0.0));
     let trim = mats.add(solid(Color::srgb(0.016, 0.016, 0.018), 0.65, 0.0));
     let comb = mats.add(StandardMaterial { base_color_texture: Some(HONEYCOMB), ..solid(Color::WHITE, 0.5, 0.0) });
     let red = mats.add(solid(Color::srgb(0.78, 0.015, 0.02), 0.35, 0.0));
@@ -1131,6 +1147,8 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
                     b.spawn(part);
                 }
                 b.spawn(clear);
+                // Body kit, hidden until the garage turns it on.
+                b.spawn((crate::garage::BodyKit, Mesh3d(meshes.add(build_kit().mesh())), MeshMaterial3d(kit_mat.clone()), Visibility::Hidden, Transform::default()));
             });
             for (x, front) in [(AXLE_F, true), (AXLE_R, false)] {
                 for side in [-1.0f32, 1.0] {

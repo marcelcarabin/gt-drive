@@ -26,6 +26,10 @@ pub struct RimMeshes(pub Vec<Handle<Mesh>>);
 #[derive(Component)]
 pub struct RimFace;
 
+/// Tags the body-kit mesh (skirts, splitter, diffuser) so the garage can show or hide it.
+#[derive(Component)]
+pub struct BodyKit;
+
 /// Paint colours: name and sRGB. The first is the stock near-black.
 const PAINTS: [(&str, u8, u8, u8); 9] = [
     ("Deep Black", 5, 5, 6),
@@ -53,6 +57,7 @@ pub struct Garage {
     finish: usize,
     rim: usize,
     rim_style: usize,
+    kit: bool,
     tint: usize,
     neon_on: bool,
     neon: usize,
@@ -62,7 +67,7 @@ pub struct Garage {
 
 impl Default for Garage {
     fn default() -> Garage {
-        Garage { open: false, paint: 0, finish: 0, rim: 0, rim_style: 0, tint: 0, neon_on: false, neon: 0, power: 1.0, grip: 1.0 }
+        Garage { open: false, paint: 0, finish: 0, rim: 0, rim_style: 0, kit: false, tint: 0, neon_on: false, neon: 0, power: 1.0, grip: 1.0 }
     }
 }
 
@@ -72,6 +77,7 @@ enum Action {
     Finish(usize),
     Rim(usize),
     RimStyle(usize),
+    Kit,
     Tint(usize),
     NeonToggle,
     Neon(usize),
@@ -97,7 +103,7 @@ pub fn plugin(app: &mut App) {
 pub fn build(mut commands: Commands, ui: Res<Ui>, mut garage: ResMut<Garage>) {
     // Self-check: GTI_GARAGE opens the panel with a loud preset so a screenshot shows it.
     if std::env::var("GTI_GARAGE").is_ok() {
-        *garage = Garage { open: true, paint: 2, finish: 1, rim: 2, rim_style: 2, tint: 2, neon_on: true, neon: 1, power: 1.25, grip: 1.15 };
+        *garage = Garage { open: true, paint: 2, finish: 1, rim: 2, rim_style: 2, kit: true, tint: 2, neon_on: true, neon: 1, power: 1.25, grip: 1.15 };
     }
     let tf = |s: f32| TextFont { font: ui.font.clone().into(), font_size: bevy::text::FontSize::Px(s), ..default() };
     let root = commands
@@ -129,6 +135,10 @@ pub fn build(mut commands: Commands, ui: Res<Ui>, mut garage: ResMut<Garage>) {
         row(p, &tf, "Alloy (5 / 7 / 10 spoke)", (0..3).map(|i| (Action::RimStyle(i), Color::srgb(0.55, 0.56, 0.58))).collect());
         row(p, &tf, "Window tint", TINTS.iter().enumerate().map(|(i, &(_, a))| (Action::Tint(i), Color::srgba(0.1, 0.12, 0.14, a))).collect());
         row(p, &tf, "Neon", std::iter::once((Action::NeonToggle, Color::srgb(0.4, 0.4, 0.4))).chain(NEONS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Neon(i), Color::srgb(r.min(1.0), g.min(1.0), b.min(1.0))))).collect());
+
+        p.spawn(Node { margin: UiRect::top(Val::Px(6.0)), ..default() }).with_children(|r| {
+            step_button(r, &tf, "Body kit on/off", Action::Kit);
+        });
 
         // Finish labels, since the swatches all look alike.
         p.spawn((Text::new("Finish: Gloss / Metallic / Matte"), tf(13.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.5))));
@@ -190,6 +200,7 @@ fn click(inter: Query<(&Interaction, &GButton), Changed<Interaction>>, mut garag
             Action::Finish(n) => garage.finish = n,
             Action::Rim(n) => garage.rim = n,
             Action::RimStyle(n) => garage.rim_style = n,
+            Action::Kit => garage.kit = !garage.kit,
             Action::Tint(n) => garage.tint = n,
             Action::NeonToggle => garage.neon_on = !garage.neon_on,
             Action::Neon(n) => {
@@ -214,7 +225,11 @@ fn apply(
     mut tune: Query<&mut Text, With<TuneText>>,
     rim_meshes: Option<Res<RimMeshes>>,
     mut rim_faces: Query<&mut Mesh3d, With<RimFace>>,
+    mut kit: Query<&mut Visibility, (With<BodyKit>, Without<Neon>, Without<GaragePanel>)>,
 ) {
+    for mut v in &mut kit {
+        *v = if garage.kit { Visibility::Inherited } else { Visibility::Hidden };
+    }
     // Swap every wheel's rim face to the chosen alloy design.
     if let Some(rm) = &rim_meshes {
         if let Some(h) = rm.0.get(garage.rim_style) {
