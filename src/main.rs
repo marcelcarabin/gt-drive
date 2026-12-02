@@ -1217,10 +1217,7 @@ fn big_map(
 
 fn keys(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, map: Res<MapRes>, mut cars: Query<&mut Car>, mut muted: ResMut<Muted>, mut windows: Query<&mut Window>) {
     ui.frame += 1;
-    if ui.help_auto && time.elapsed_secs() > HELP_SECONDS {
-        ui.help_auto = false;
-        ui.show_help = false;
-    }
+    // Controls stay on screen at all times (user request); H still toggles them by hand.
     let Ok(mut car) = cars.single_mut() else { return };
     if keys.just_pressed(KeyCode::KeyM) {
         ui.show_map = !ui.show_map;
