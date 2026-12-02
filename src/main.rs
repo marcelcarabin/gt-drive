@@ -3,6 +3,7 @@
 
 mod car;
 mod fx;
+mod game;
 mod home;
 mod map;
 mod props;
@@ -42,11 +43,11 @@ struct Orbit {
 }
 
 #[derive(Resource)]
-struct Ui {
-    font: Handle<Font>,
+pub struct Ui {
+    pub font: Handle<Font>,
     map_image: Handle<Image>,
     view: MapView,
-    show_map: bool,
+    pub show_map: bool,
     show_help: bool,
     /// The help shows by itself for the first seconds, until H takes over.
     help_auto: bool,
@@ -124,8 +125,8 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((car::plugin, sound::plugin, fx::plugin))
-        .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup)).chain())
+        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin))
+        .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup), game::build).chain())
         .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain())
         .run();
 }
@@ -160,7 +161,7 @@ fn asset_path(name: &str) -> std::path::PathBuf {
 
 /// Places round Moșnița Veche for the number keys, after home: name, latitude, longitude,
 /// and the street to stand on if it matters.
-const LANDMARKS: [(&str, f64, f64, Option<&str>); 10] = [
+pub const LANDMARKS: [(&str, f64, f64, Option<&str>); 10] = [
     ("Lidl, Drumul Boilor", 45.732853, 21.313679, None),
     ("La Mădău, Strada Mare", 45.735419, 21.321340, Some("Strada Mare")),
     ("Biserica, centrul Moșniței Vechi", 45.73367, 21.33418, None),
@@ -213,7 +214,7 @@ fn load_home() -> Option<(Vec2, Vec2)> {
 #[cfg(target_arch = "wasm32")]
 fn save_home(_p: Vec2, _d: Vec2) {}
 
-fn proj(lat: f64, lon: f64) -> Vec2 {
+pub fn proj(lat: f64, lon: f64) -> Vec2 {
     let (lat0, lon0) = (45.75f64, 21.265f64);
     let kx = lat0.to_radians().cos() * 111_320.0;
     Vec2::new(((lon - lon0) * kx) as f32, (-(lat - lat0) * 110_540.0) as f32)
@@ -399,12 +400,12 @@ const MINI: f32 = 260.0;
 const MINI_METRES_PER_PX: f32 = 2.2;
 /// Width kept clear on the left of the big map for the list of places.
 const BIG_SIDE: f32 = 360.0;
-const HELP: &str = "Enter start/stop engine · W/S gas, brake · A/D steer · Space handbrake · drag mouse to look · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · [ ] minimap zoom · N mute · F full screen";
+const HELP: &str = "Enter start/stop engine · W/S gas, brake · A/D steer · Space handbrake · drag mouse to look · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · [ ] minimap zoom · B time trial · N mute · F full screen";
 /// How long the help stays up at the start, seconds.
 const HELP_SECONDS: f32 = 8.0;
 
-const PANEL: Color = Color::srgba(0.03, 0.04, 0.06, 0.55);
-const GTI_RED: Color = Color::srgb(0.86, 0.07, 0.10);
+pub const PANEL: Color = Color::srgba(0.03, 0.04, 0.06, 0.55);
+pub const GTI_RED: Color = Color::srgb(0.86, 0.07, 0.10);
 const DIAL: f32 = 250.0;
 /// The rev counter: this many bars round three quarters of a circle, up to `DIAL_RPM`.
 const TICKS: usize = 42;
