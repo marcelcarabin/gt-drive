@@ -2103,6 +2103,19 @@ impl Shape {
 const CAR_HALF_W: f32 = 0.87;
 const WHEEL_SIDES: usize = 12;
 
+/// A standalone low-poly car mesh at the origin, nose along +X, wheels on y=0, for moving
+/// traffic. The paint and glass are baked in as vertex colours, as on the parked cars.
+pub fn traffic_car_mesh(hatch: bool, paint: [f32; 4]) -> Mesh {
+    let mut m = Mb::default();
+    car_model(&mut m, Vec2::ZERO, Vec2::X, 0.0, if hatch { Shape::Hatch } else { Shape::Sedan }, paint);
+    m.mesh(false).expect("car mesh")
+}
+
+/// The glossy vertex-coloured material the cars use.
+pub fn car_material() -> StandardMaterial {
+    StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.28, reflectance: 0.55, ..default() }
+}
+
 /// A low-poly parked car standing at `at`, wheels on height `ground`, nose along `way`.
 fn car_model(m: &mut Mb, at: Vec2, way: Vec2, ground: f32, shape: Shape, paint: [f32; 4]) {
     let f = v3(way, 0.0);

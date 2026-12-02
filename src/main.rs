@@ -9,6 +9,7 @@ mod map;
 mod props;
 mod shops;
 mod sound;
+mod traffic;
 mod world;
 
 use bevy::asset::RenderAssetUsages;
@@ -125,8 +126,8 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin))
-        .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup), game::build).chain())
+        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, traffic::plugin))
+        .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup, traffic::setup), game::build).chain())
         .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain());
     // GTI_DIAG prints frame time / FPS to the log, for the performance pass.
     if std::env::var("GTI_DIAG").is_ok() {
