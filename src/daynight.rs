@@ -35,6 +35,14 @@ pub fn setup(mut commands: Commands, car: Query<Entity, With<Car>>) {
         commands.insert_resource(Night { now: 1.0, target: 1.0 });
     }
     let Ok(car) = car.single() else { return };
+    // WebGL2 has no storage buffers, so a single spot light forces Bevy's clustered-light
+    // uniform path, which overflows its binding and quits rendering. Skip the headlights on
+    // the web build: night still dims the sky, just without the beams.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = car;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     commands.entity(car).with_children(|c| {
         for z in [0.62f32, -0.62] {
             c.spawn((
