@@ -1,0 +1,243 @@
+//! Ground effects: tyre skid marks under a slide or hard braking, and flame pops/bangs out
+//! of the exhaust when the throttle snaps shut at revs.
+
+use crate::car::{layer_road_top, Car};
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use std::f32::consts::FRAC_PI_2;
+
+// Wheel and exhaust positions in the car's local frame, mirrored from the model.
+const AXLE_F: f32 = 1.02;
+const AXLE_R: f32 = -1.56;
+const TRACK: f32 = 0.77;
+const EXHAUST_X: f32 = -2.212;
+const EXHAUST_Y: f32 = 0.275;
+const EXHAUST_Z: [f32; 2] = [-0.56, 0.56];
+
+/// A single dark tyre mark on the road; fades out over its life.
+#[derive(Component)]
+struct SkidMark {
+    life: f32,
+    alpha0: f32,
+}
+
+/// A short-lived flame flash at the exhaust tip.
+#[derive(Component)]
+struct Flame {
+    life: f32,
+    max: f32,
+    size: f32,
+}
+
+/// Shared meshes for the effects.
+#[derive(Resource)]
+struct FxAssets {
+    skid: Handle<Mesh>,
+    flame: Handle<Mesh>,
+    flame_mat: Handle<StandardMaterial>,
+}
+
+/// Last point a mark was laid under each wheel (world x,z), or None when not skidding.
+#[derive(Resource, Default)]
+struct Trails([Option<Vec2>; 4]);
+
+/// Throttle last frame plus a tiny RNG, to detect lift-off and time the overrun bangs.
+#[derive(Resource)]
+struct Lift {
+    prev: f32,
+    bang: f32,
+    rng: u32,
+}
+
+impl Lift {
+    /// xorshift in 0..1.
+    fn rand(&mut self) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        self.rng as f32 / u32::MAX as f32
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.insert_resource(Trails::default())
+        .insert_resource(Lift { prev: 0.0, bang: 0.0, rng: 0x9E37_79B9 })
+        .add_systems(Startup, setup)
+        .add_systems(Update, (skid_marks, exhaust_pops, fade));
+}
+
+fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+    let tex = images.add(flame_texture());
+    let flame_mat = mats.add(StandardMaterial {
+        // The texture's radial alpha shapes a soft glow; emissive drives the colour and bloom.
+        base_color: Color::srgba(0.0, 0.0, 0.0, 1.0),
+        base_color_texture: Some(tex.clone()),
+        emissive: LinearRgba::rgb(9.0, 3.2, 0.6),
+        emissive_texture: Some(tex),
+        alpha_mode: AlphaMode::Blend,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    });
+    commands.insert_resource(FxAssets {
+        // A patch of tyre width, a touch longer than the spacing so marks join into a line.
+        skid: meshes.add(Plane3d::default().mesh().size(0.45, 0.22)),
+        flame: meshes.add(Plane3d::default().mesh().size(0.34, 0.34)),
+        flame_mat,
+    });
+}
+
+/// A soft round flame puff: hot core fading to transparent at the edges, so the quad reads as
+/// a glow and not a square.
+fn flame_texture() -> Image {
+    let (w, h) = (48usize, 48usize);
+    let mut data = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32 * 2.0 - 1.0;
+            let v = (y as f32 + 0.5) / h as f32 * 2.0 - 1.0;
+            let d = (u * u + v * v).sqrt();
+            let core = (1.0 - d).clamp(0.0, 1.0);
+            // Soft edge, hot centre.
+            let a = core.powf(1.8);
+            let r = 255.0;
+            let g = (90.0 + 165.0 * core) as u8;
+            let b = (15.0 + 70.0 * core * core) as u8;
+            data.extend([r as u8, g, b, (a * 255.0) as u8]);
+        }
+    }
+    let mut img = Image::new(Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    img
+}
+
+/// Lay dark patches under each wheel while the tyres slide or lock.
+fn skid_marks(
+    car_q: Query<&Car>,
+    fx: Res<FxAssets>,
+    mut trails: ResMut<Trails>,
+    mut commands: Commands,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
+    let Ok(car) = car_q.single() else { return };
+    let rot = Quat::from_rotation_y(-car.heading);
+    let base = Vec3::new(car.pos.x, layer_road_top() + 0.02, car.pos.y);
+    let active = car.skid > 0.3 && car.vel.length() > 2.0;
+    let wheels = [(AXLE_F, 1.0f32), (AXLE_F, -1.0), (AXLE_R, 1.0), (AXLE_R, -1.0)];
+    for (i, (ax, side)) in wheels.iter().enumerate() {
+        let wp = base + rot * Vec3::new(*ax, 0.0, side * TRACK);
+        let here = Vec2::new(wp.x, wp.z);
+        if !active {
+            trails.0[i] = None;
+            continue;
+        }
+        let lay = match trails.0[i] {
+            Some(prev) => (here - prev).length() > 0.2,
+            None => true,
+        };
+        if lay {
+            let dir = match trails.0[i] {
+                Some(prev) => here - prev,
+                None => Vec2::from_angle(-car.heading).rotate(Vec2::X), // heading forward
+            };
+            let yaw = -dir.y.atan2(dir.x);
+            let dark = (car.skid - 0.3).clamp(0.0, 0.6) / 0.6;
+            let alpha0 = 0.35 + 0.4 * dark;
+            let mat = mats.add(StandardMaterial {
+                base_color: Color::srgba(0.02, 0.02, 0.02, alpha0),
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            });
+            commands.spawn((
+                SkidMark { life: 7.0, alpha0 },
+                Mesh3d(fx.skid.clone()),
+                MeshMaterial3d(mat),
+                NotShadowCaster,
+                NotShadowReceiver,
+                Transform::from_translation(wp).with_rotation(Quat::from_rotation_y(yaw)),
+            ));
+            trails.0[i] = Some(here);
+        }
+    }
+}
+
+/// Flame out of the exhaust when the throttle snaps shut at revs, and random bangs on a
+/// sustained overrun.
+fn exhaust_pops(car_q: Query<&Car>, fx: Res<FxAssets>, mut lift: ResMut<Lift>, time: Res<Time>, mut commands: Commands) {
+    let Ok(car) = car_q.single() else { return };
+    let rot = Quat::from_rotation_y(-car.heading);
+    let base = Vec3::new(car.pos.x, layer_road_top(), car.pos.y);
+    let dropped = lift.prev - car.throttle;
+    lift.prev = car.throttle;
+
+    let mut fire = |big: f32, commands: &mut Commands| {
+        for z in EXHAUST_Z {
+            let wp = base + rot * Vec3::new(EXHAUST_X, EXHAUST_Y, z);
+            commands.spawn((
+                Flame { life: 0.2, max: 0.2, size: big * 1.5 },
+                Mesh3d(fx.flame.clone()),
+                MeshMaterial3d(fx.flame_mat.clone()),
+                NotShadowCaster,
+                NotShadowReceiver,
+                // Stand the quad up and face it back along the car.
+                Transform::from_translation(wp).with_rotation(rot * Quat::from_rotation_z(FRAC_PI_2)),
+            ));
+        }
+    };
+
+    // A clear lift off a decent throttle while the engine is spinning hard: one bang.
+    if car.engine_on && dropped > 0.4 && car.rpm > 3200.0 {
+        fire(1.0, &mut commands);
+        lift.bang = 0.35 + 0.3 * lift.rand();
+    }
+    // Sustained high-rev overrun (coasting off throttle at speed): the odd pop, not a stream.
+    if car.engine_on && car.throttle < 0.05 && car.rpm > 4200.0 && car.vel.length() > 9.0 {
+        lift.bang -= time.delta_secs();
+        if lift.bang <= 0.0 {
+            fire(0.55 + 0.5 * lift.rand(), &mut commands);
+            lift.bang = 0.25 + 0.5 * lift.rand();
+        }
+    }
+}
+
+/// Fade skid marks over their life and pulse-then-kill the flames.
+fn fade(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut marks: Query<(Entity, &mut SkidMark, &MeshMaterial3d<StandardMaterial>)>,
+    mut flames: Query<(Entity, &mut Flame, &mut Transform)>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
+    let dt = time.delta_secs();
+    for (e, mut m, mat) in &mut marks {
+        m.life -= dt;
+        if m.life <= 0.0 {
+            commands.entity(e).despawn();
+        } else if m.life < 1.5 {
+            if let Some(mut sm) = mats.get_mut(&mat.0) {
+                sm.base_color = sm.base_color.with_alpha(m.alpha0 * (m.life / 1.5));
+            }
+        }
+    }
+    for (e, mut f, mut t) in &mut flames {
+        f.life -= dt;
+        if f.life <= 0.0 {
+            commands.entity(e).despawn();
+        } else {
+            // Flare up fast then shrink.
+            let k = (f.life / f.max).clamp(0.0, 1.0);
+            let s = f.size * (0.5 + 0.9 * k) * (1.3 - k);
+            t.scale = Vec3::splat(s.max(0.05));
+        }
+    }
+}

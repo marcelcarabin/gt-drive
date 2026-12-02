@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>GTI Drive — Moșnița Veche</title>
     <script>
-      // Cap the render resolution at 1 device pixel per CSS pixel. On retina the browser
-      // reports devicePixelRatio 2–2.5; winit sizes the WebGL backing store by it, giving a
-      // ~3200x2000 framebuffer that, with the 9.6M-vertex scene, runs the GL backend out of
-      // memory. winit reads this getter once at startup, so override it before the wasm loads.
-      Object.defineProperty(window, 'devicePixelRatio', { get: () => 1, configurable: true });
+      // Note: do NOT override window.devicePixelRatio. winit 0.30 builds a
+      // matchMedia("(resolution: <dpr>dppx)") and asserts it matches; a faked dpr of 1 on a
+      // retina display (real 2dppx) fails that assert and panics at startup. The leaf geometry
+      // was cut enough that the native 2x framebuffer renders without running the GL backend
+      // out of memory.
 
       // Stop the sound while the tab is hidden or the window is not focused: track every
       // AudioContext the engine creates and suspend/resume it on visibility and focus changes.
@@ -27,6 +27,11 @@
       document.addEventListener('visibilitychange', syncAudio);
       window.addEventListener('blur', syncAudio);
       window.addEventListener('focus', syncAudio);
+      // Chrome blocks audio until a user gesture; resume every context on the first pointer or
+      // key event so sound starts at once instead of a couple of seconds later.
+      const unlock = () => { for (const c of audioCtxs) c.resume(); };
+      window.addEventListener('pointerdown', unlock);
+      window.addEventListener('keydown', unlock);
     </script>
     <link data-trunk rel="rust" data-wasm-opt="2" data-bin="gti-drive" />
     <style>

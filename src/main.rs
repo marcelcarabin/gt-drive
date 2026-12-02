@@ -2,6 +2,7 @@
 //! Map data © OpenStreetMap contributors (ODbL).
 
 mod car;
+mod fx;
 mod home;
 mod map;
 mod props;
@@ -52,6 +53,8 @@ struct Ui {
     camera: usize,
     spots: Vec<(String, Vec2, Vec2)>,
     frame: u32,
+    /// Minimap zoom multiplier, 1 is the default; `[` and `]` change it.
+    mini_zoom: f32,
 }
 
 /// How the map picture sits on the world.
@@ -121,7 +124,7 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((car::plugin, sound::plugin))
+        .add_plugins((car::plugin, sound::plugin, fx::plugin))
         .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup)).chain())
         .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain())
         .run();
@@ -284,7 +287,7 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     let font = fonts.add(Font::from_bytes(include_bytes!("../assets/AlegreyaSans-Medium.ttf").to_vec()));
     let view = MapView::of(map.min, map.max);
     let map_image = images.add(map_picture(map, view));
-    commands.insert_resource(Ui { font: font.clone(), map_image: map_image.clone(), view, show_map: false, show_help: true, help_auto: true, camera: 0, spots: spots.clone(), frame: 0 });
+    commands.insert_resource(Ui { font: font.clone(), map_image: map_image.clone(), view, show_map: false, show_help: true, help_auto: true, camera: 0, spots: spots.clone(), frame: 0, mini_zoom: 1.0 });
     let tf = |size: f32| TextFont { font: font.clone().into(), font_size: bevy::text::FontSize::Px(size), ..default() };
     let shadow = TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, 0.7) };
     dial(&mut commands, &tf, shadow);
@@ -396,7 +399,7 @@ const MINI: f32 = 260.0;
 const MINI_METRES_PER_PX: f32 = 2.2;
 /// Width kept clear on the left of the big map for the list of places.
 const BIG_SIDE: f32 = 360.0;
-const HELP: &str = "Enter start/stop engine · W/S gas, brake · A/D steer · Space handbrake · drag mouse to look · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · N mute · F full screen";
+const HELP: &str = "Enter start/stop engine · W/S gas, brake · A/D steer · Space handbrake · drag mouse to look · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · [ ] minimap zoom · N mute · F full screen";
 /// How long the help stays up at the start, seconds.
 const HELP_SECONDS: f32 = 8.0;
 
@@ -1003,10 +1006,14 @@ fn hud(
 
 fn minimap(ui: Res<Ui>, cars: Query<&Car>, mut img: Query<&mut Node, (With<MiniImage>, Without<MiniArrow>)>, mut arrow: Query<&mut UiTransform, With<MiniArrow>>) {
     let Ok(car) = cars.single() else { return };
-    let px = ui.view.px(car.pos) * ui.view.scale / MINI_METRES_PER_PX;
+    let full = ui.view.scale / MINI_METRES_PER_PX * ui.mini_zoom;
+    let px = ui.view.px(car.pos) * full;
     // The border takes 3 points off each side of the window.
     let half = MINI / 2.0 - 3.0;
     if let Ok(mut n) = img.single_mut() {
+        // Keep the map picture sized to the current zoom, then slide the car to the centre.
+        n.width = Val::Px(ui.view.size.x as f32 * full);
+        n.height = Val::Px(ui.view.size.y as f32 * full);
         n.left = Val::Px(half - px.x);
         n.top = Val::Px(half - px.y);
     }
@@ -1101,6 +1108,13 @@ fn keys(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, ma
     }
     if keys.just_pressed(KeyCode::KeyC) {
         ui.camera = (ui.camera + 1) % 4;
+    }
+    // Minimap zoom: `]` zooms in, `[` zooms out.
+    if keys.just_pressed(KeyCode::BracketRight) {
+        ui.mini_zoom = (ui.mini_zoom * 1.3).min(4.0);
+    }
+    if keys.just_pressed(KeyCode::BracketLeft) {
+        ui.mini_zoom = (ui.mini_zoom / 1.3).max(0.4);
     }
     if keys.just_pressed(KeyCode::KeyN) {
         muted.0 = !muted.0;

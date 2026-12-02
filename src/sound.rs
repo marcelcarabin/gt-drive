@@ -155,12 +155,10 @@ pub struct Voice {
     body: Band,
     pipe: Band,
     rasp: Band,
-    crackle: Band,
     muffle: Low,
     dc: Low,
-    /// Overrun state (0..1) while coasting off throttle at revs, and a decaying pop envelope.
-    overrun: f32,
-    pop: f32,
+    /// Gentle anti-alias roll-off on the final engine voice, to kill the sharp-pulse fizz.
+    smooth: Low,
     // Turbo.
     boost: f32,
     whine: f32,
@@ -197,11 +195,9 @@ impl Voice {
             body: Band::new(125.0, 1.2),
             pipe: Band::new(480.0, 2.2),
             rasp: Band::new(2200.0, 1.6),
-            crackle: Band::new(1900.0, 2.0),
             muffle: Low::new(2600.0),
             dc: Low::new(25.0),
-            overrun: 0.0,
-            pop: 0.0,
+            smooth: Low::new(6500.0),
             boost: 0.0,
             whine: 0.0,
             blow: 0.0,
@@ -239,9 +235,6 @@ impl Voice {
             let target = (self.throttle * ((self.rpm - 1700.0) / 1800.0).clamp(0.0, 1.0)).clamp(0.0, 1.0);
             let rate = if target > self.boost { 0.004 } else { 0.03 };
             self.boost += (target - self.boost) * rate;
-            // Overrun: coasting off throttle at revs, when a loud cat-back crackles and pops.
-            let want_over = ((0.18 - self.throttle).max(0.0) / 0.18) * ((self.rpm - 3000.0) / 2000.0).clamp(0.0, 1.0);
-            self.overrun += (want_over - self.overrun) * if want_over > self.overrun { 0.4 } else { 0.04 };
             self.wobble += 32.0 / RATE as f32 * 5.3;
             let squeal = 920.0 + 70.0 * (TAU * self.wobble).sin() + 40.0 * (TAU * self.wobble * 2.7).sin();
             self.squeal.tune(squeal, 9.0);
@@ -261,13 +254,10 @@ impl Voice {
             // Each combustion varies a little, more so at idle and off load.
             let rough = 0.06 + 0.12 * (1.0 - self.throttle) * (1.0 - ((self.rpm - IDLE) / 2000.0).clamp(0.0, 1.0));
             self.kick = CYL[slot] * (1.0 + rough * self.noise.next());
-            // Unburnt fuel lighting off in the exhaust: a random pop per firing on overrun.
-            if self.overrun > 0.15 && self.noise.next() > 1.0 - 0.7 * self.overrun {
-                self.pop = 0.6 + 0.4 * self.noise.next().abs();
-            }
         }
         let load = 0.4 + 0.6 * self.throttle;
-        let pulse = self.kick * ((-p * 5.0).exp() - (-p * 45.0).exp());
+        // Softer attack (28 not 45) so the firing spike carries less aliasing fizz.
+        let pulse = self.kick * ((-p * 5.0).exp() - (-p * 28.0).exp());
         let roar = white * (-p * 3.5).exp() * (0.35 + 0.35 * self.throttle);
         let x = pulse * load + roar * 0.22 * load;
         // Aftermarket cat-back: barely muffled, hard burble, raspy top end.
@@ -276,11 +266,9 @@ impl Voice {
         let engine = low * 0.6 + self.body.run(x) * 1.9 + self.pipe.run(x) * 0.95 + rasp * 0.4;
         let engine = engine - self.dc.run(engine);
         let rev = ((self.rpm - IDLE) / (REDLINE - IDLE)).clamp(0.0, 1.0);
-        let engine = engine * (0.85 + 0.35 * rev) * (0.6 + 0.4 * load) * 1.25;
-        // Overrun crackle: sharp decaying bandpassed cracks layered on the coast.
-        self.pop *= 1.0 - 70.0 / RATE as f32;
-        let crackle = self.crackle.run(white) * self.pop * self.pop * 0.8;
-        let engine = engine + crackle;
+        let engine = engine * (0.85 + 0.35 * rev) * (0.6 + 0.4 * load);
+        // Roll off the aliased highs for a cleaner, sharper tone.
+        let engine = self.smooth.run(engine);
 
         // ---- turbo: a faint whine with boost, and a whoosh when the throttle snaps shut.
         let whine_hz = 2400.0 + 3200.0 * self.boost * (0.4 + 0.6 * rev);
@@ -302,7 +290,7 @@ impl Voice {
         let mix = engine + turbo + blow + road + wind;
         // Soft limit, so a crash of everything at once doesn't clip harshly. The engine mix
         // fades in with `warm`; the starter bypasses it so cranking is heard at once.
-        ((mix * 2.2).tanh() * self.warm + starter).clamp(-1.0, 1.0) * self.volume
+        ((mix * 1.8).tanh() * self.warm + starter).clamp(-1.0, 1.0) * self.volume
     }
 }
 
@@ -486,6 +474,7 @@ mod tests {
     fn engine_sweep_is_clean() {
         let params = Arc::new(Params::default());
         Params::set(&params.volume, 0.8);
+        Params::set(&params.running, 1.0);
         let mut v = Voice::new(params.clone());
         let mut out = Vec::new();
         let secs = 9.0;

@@ -72,6 +72,8 @@ pub struct Car {
     /// Front and rear slip angles, radians.
     pub slip_front: f32,
     pub slip_rear: f32,
+    /// How hard the tyres are sliding or locked, for the skid marks.
+    pub skid: f32,
     /// 1 is full rear grip; the handbrake takes it away and it comes back gradually.
     rear_grip: f32,
     last_safe: Vec2,
@@ -101,6 +103,7 @@ impl Car {
             wheel: 0.0,
             slip_front: 0.0,
             slip_rear: 0.0,
+            skid: 0.0,
             rear_grip: 1.0,
             last_safe: pos,
         }
@@ -311,6 +314,10 @@ impl Car {
         let roll_t = (fy / MASS * 0.0050).clamp(-0.05, 0.05);
         self.pitch += (pitch_t - self.pitch) * (dt * 6.0).min(1.0);
         self.roll += (roll_t - self.roll) * (dt * 6.0).min(1.0);
+        // Skid intensity for the tyre marks: a slide or wheelspin (self.slip) or hard braking
+        // at speed, which locks the wheels with the stronger brakes.
+        let braking = if c.brake > 0.5 && self.vel.length() > 4.0 { (c.brake - 0.3) * 1.2 } else { 0.0 };
+        self.skid = self.slip.max(braking);
     }
 
     /// Eases the steering wheel towards the keys and sets the front wheel angle.
@@ -319,7 +326,7 @@ impl Car {
         let speed = vx.hypot(vy);
         // Letting go (or reversing the wheel) centres quickly; winding on lock is gentler.
         let returning = input == 0.0 || input * self.wheel < 0.0;
-        let rate = if returning { 5.0 } else { 3.0 / (1.0 + speed / 40.0) };
+        let rate = if returning { 6.0 } else { 4.5 / (1.0 + speed / 50.0) };
         self.wheel += (input - self.wheel).clamp(-rate * dt, rate * dt);
         // Full lock asks for about what the tyres can give at this speed, plus a little slip.
         let wb = CG_FRONT + CG_REAR;
@@ -328,9 +335,9 @@ impl Car {
         if vx > 3.0 && vy * self.wheel > 0.0 {
             lock = (lock + (vy / vx).atan().abs()).min(FULL_LOCK);
         }
-        // A soft centre: small movements of the wheel do less.
-        let shaped = self.wheel * (0.6 + 0.4 * self.wheel.abs());
-        self.steer += (shaped * lock - self.steer).clamp(-3.0 * dt, 3.0 * dt);
+        // A soft centre: small movements of the wheel do less. Kept mild so turn-in stays sharp.
+        let shaped = self.wheel * (0.8 + 0.2 * self.wheel.abs());
+        self.steer += (shaped * lock - self.steer).clamp(-5.0 * dt, 5.0 * dt);
     }
 
     /// The automatic: revs to the limit at full throttle, short-shifts when cruising,
