@@ -204,13 +204,28 @@ fn apply(
     if let Ok(mut v) = panel.single_mut() {
         *v = if garage.open { Visibility::Inherited } else { Visibility::Hidden };
     }
+    // The garage washes the car; out on the road the dirt builds back up (car.rs).
+    let mut grime = 0.0;
+    if let Ok(mut car) = cars.single_mut() {
+        if garage.open {
+            car.grime *= 0.90;
+        }
+        // Self-check: GTI_GRIME forces a filthy car so a screenshot can show the dirt.
+        if std::env::var("GTI_GRIME").is_ok() {
+            car.grime = 0.9;
+        }
+        grime = car.grime;
+    }
     if let Some(cm) = mats_res {
         if let Some(mut m) = mats.get_mut(&cm.paint) {
             let (_, r, g, b) = PAINTS[garage.paint];
             let (_, metallic, rough) = FINISHES[garage.finish];
-            m.base_color = Color::srgb_u8(r, g, b);
-            m.metallic = metallic;
-            m.perceptual_roughness = rough;
+            // Dirt darkens the colour towards brown, dulls the shine, kills metallic flake.
+            let clean = Color::srgb_u8(r, g, b).to_linear();
+            let dirt = Color::srgb(0.12, 0.10, 0.07).to_linear();
+            m.base_color = Color::from(clean * (1.0 - grime * 0.7) + dirt * (grime * 0.7));
+            m.metallic = metallic * (1.0 - grime * 0.8);
+            m.perceptual_roughness = (rough + grime * 0.5).min(1.0);
         }
         if let Some(mut m) = mats.get_mut(&cm.rims) {
             let (_, r, g, b) = RIMS[garage.rim];

@@ -80,6 +80,8 @@ pub struct Car {
     /// Garage tuning multipliers, 1.0 stock: engine power and tyre grip.
     pub power: f32,
     pub grip: f32,
+    /// 0 clean, 1 filthy: dirt builds while driving and jumps on impacts.
+    pub grime: f32,
 }
 
 impl Car {
@@ -111,6 +113,7 @@ impl Car {
             last_safe: pos,
             power: 1.0,
             grip: 1.0,
+            grime: 0.0,
         }
     }
 
@@ -123,8 +126,8 @@ impl Car {
     }
 
     pub fn place(&mut self, pos: Vec2, heading: f32) {
-        let (engine_on, automatic, power, grip) = (self.engine_on, self.automatic, self.power, self.grip);
-        *self = Car { automatic, power, grip, ..Car::new(pos, heading) };
+        let (engine_on, automatic, power, grip, grime) = (self.engine_on, self.automatic, self.power, self.grip, self.grime);
+        *self = Car { automatic, power, grip, grime, ..Car::new(pos, heading) };
         // Keep the engine as it was: a jump shouldn't stall a running car.
         if engine_on {
             self.engine_on = true;
@@ -327,6 +330,9 @@ impl Car {
         // at speed, which locks the wheels with the stronger brakes.
         let braking = if c.brake > 0.5 && self.vel.length() > 4.0 { (c.brake - 0.3) * 1.2 } else { 0.0 };
         self.skid = self.slip.max(braking);
+        // Dirt builds slowly with distance, faster off-road, and jumps on each knock.
+        let road_mul = if self.on_road { 1.0 } else { 4.0 };
+        self.grime = (self.grime + self.vel.length() * dt * 0.0006 * road_mul + self.impact * 0.004).min(1.0);
     }
 
     /// Eases the steering wheel towards the keys and sets the front wheel angle.
