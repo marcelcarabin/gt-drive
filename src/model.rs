@@ -998,34 +998,41 @@ fn build_wheel() -> (Surf, Surf, Surf) {
     prof.extend([(0.311, -0.026), (0.311, 0.026)]);
     prof.extend(tyre.iter().rev().map(|&(r, z)| (r, -z)));
     let rubber = revolve(&prof, 26, 40.0);
-    let mut bright = revolve(&[(0.229, 0.094), (0.2295, 0.101), (0.225, 0.104), (0.219, 0.101), (0.216, 0.094)].map(|(r, z)| (r * RIM, z)), 32, 35.0);
     let mut dark = revolve(&[(0.216, 0.094), (0.208, 0.080), (0.203, 0.05), (0.203, -0.09), (0.222, -0.1)].map(|(r, z)| (r * RIM, z)), 24, 35.0);
-
-    // The face is a dished disc; five rounded windows leave five broad spokes.
-    let dish = |r: f32| curve(&[(0.0, 0.074), (0.05, 0.078), (0.10, 0.086), (0.16, 0.094), (0.217, 0.096)], r);
-    let disc = [0.0, 0.045, 0.085, 0.110, 0.135, 0.160, 0.183, 0.201, 0.217].map(|r| (r * RIM, dish(r)));
-    let face = revolve(&disc, 25, 60.0);
-    // Folds the disc onto one fifth, centred on angle 0.
-    let fifth = |q: Vec3, turn: f32| {
-        let a = (q.y.atan2(q.x) + turn).rem_euclid(TAU / 5.0) - TAU / 10.0;
-        Vec2::from_angle(a) * q.truncate().length() / RIM
-    };
-    let window = [(0.108, -0.008), (0.108, 0.008), (0.122, 0.025), (0.145, 0.039), (0.170, 0.044), (0.181, 0.038), (0.186, 0.0), (0.181, -0.038), (0.170, -0.044), (0.145, -0.039), (0.122, -0.025)];
-    // A rounded edge to each window, then its deep wall, all in silver.
-    let (face, edge, cut) = face.carve(1, |_, _| true, |q| poly(fifth(q, 0.0), &window, 0.022));
-    let (chamfer, _, inner) = edge.carve(0, |_, _| true, |q| poly(fifth(q, 0.0), &window, 0.015));
-    bright.add(walls(&cut, |_| Vec3::Z * -0.006));
-    bright.add(chamfer.moved(Vec3::Z * -0.006));
-    bright.add(walls(&inner, |_| Vec3::Z * -0.065));
-    // Centre cap and bolts.
-    bright.add(face);
-    bright.add(revolve(&[(0.034, 0.070), (0.034, 0.086), (0.030, 0.089), (0.027, 0.087)], 20, 35.0));
     dark.add(revolve(&[(0.027, 0.087), (0.0, 0.089)], 20, 35.0));
     for k in 0..5 {
         let at = (Vec2::from_angle((k as f32 + 0.5) * TAU / 5.0) * 0.056).extend(0.0);
         dark.add(revolve(&[(0.0095, 0.0805), (0.0, 0.0812)], 10, 35.0).moved(at));
     }
-    (rubber, bright, dark)
+    (rubber, build_rim(5), dark)
+}
+
+/// The silver rim face: a dished disc with `spokes` rounded windows cut into it, leaving that
+/// many broad spokes. Swapped live from the garage for an alternate alloy design.
+fn build_rim(spokes: usize) -> Surf {
+    let seg = TAU / spokes as f32;
+    let mut bright = revolve(&[(0.229, 0.094), (0.2295, 0.101), (0.225, 0.104), (0.219, 0.101), (0.216, 0.094)].map(|(r, z)| (r * RIM, z)), 32, 35.0);
+    let dish = |r: f32| curve(&[(0.0, 0.074), (0.05, 0.078), (0.10, 0.086), (0.16, 0.094), (0.217, 0.096)], r);
+    let disc = [0.0, 0.045, 0.085, 0.110, 0.135, 0.160, 0.183, 0.201, 0.217].map(|r| (r * RIM, dish(r)));
+    let face = revolve(&disc, 25, 60.0);
+    // Folds the disc onto one segment, centred on angle 0.
+    let fold = |q: Vec3, turn: f32| {
+        let a = (q.y.atan2(q.x) + turn).rem_euclid(seg) - seg / 2.0;
+        Vec2::from_angle(a) * q.truncate().length() / RIM
+    };
+    // Base window shape, drawn for a fifth; its width scales so more spokes stay slimmer windows.
+    let w = (5.0 / spokes as f32).min(1.0);
+    let window: Vec<(f32, f32)> = [(0.108, -0.008), (0.108, 0.008), (0.122, 0.025), (0.145, 0.039), (0.170, 0.044), (0.181, 0.038), (0.186, 0.0), (0.181, -0.038), (0.170, -0.044), (0.145, -0.039), (0.122, -0.025)].iter().map(|&(r, t)| (r, t * w)).collect();
+    // A rounded edge to each window, then its deep wall, all in silver.
+    let (face, edge, cut) = face.carve(1, |_, _| true, |q| poly(fold(q, 0.0), &window, 0.022));
+    let (chamfer, _, inner) = edge.carve(0, |_, _| true, |q| poly(fold(q, 0.0), &window, 0.015));
+    bright.add(walls(&cut, |_| Vec3::Z * -0.006));
+    bright.add(chamfer.moved(Vec3::Z * -0.006));
+    bright.add(walls(&inner, |_| Vec3::Z * -0.065));
+    bright.add(face);
+    // Centre cap.
+    bright.add(revolve(&[(0.034, 0.070), (0.034, 0.086), (0.030, 0.089), (0.027, 0.087)], 20, 35.0));
+    bright
 }
 
 // ---------------------------------------------------------------- spawning
@@ -1110,6 +1117,9 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
     let neon = (crate::garage::Neon, Mesh3d(meshes.add(Plane3d::default().mesh().size(4.4, 1.8))), MeshMaterial3d(neon_mat.clone()), NotShadowCaster, NotShadowReceiver, Visibility::Hidden, Transform::from_xyz(-0.15, 0.06, 0.0));
     // Let the garage recolour paint, rims, glass and the neon live.
     commands.insert_resource(crate::garage::CarMats { paint: paint.clone(), rims: silver.clone(), glass: glass.clone(), neon: neon_mat });
+    // Alternate alloy designs, swapped live from the garage: 5-spoke (stock), 7-spoke, 10-spoke.
+    let rim_meshes: Vec<Handle<Mesh>> = [5usize, 7, 10].iter().map(|&n| meshes.add(build_rim(n).mesh())).collect();
+    commands.insert_resource(crate::garage::RimMeshes(rim_meshes));
 
     commands
         .spawn((Transform::default(), Visibility::default(), car))
@@ -1128,8 +1138,12 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
                     // The parts are built for the right side; half a turn makes the left.
                     let flip = if side < 0.0 { Quat::from_rotation_y(TAU / 2.0) } else { Quat::IDENTITY };
                     root.spawn((Wheel { front }, at, Visibility::default())).with_children(|w| {
-                        for part in wheel.clone() {
-                            w.spawn((part, Transform::from_rotation(flip)));
+                        for (i, part) in wheel.clone().into_iter().enumerate() {
+                            let mut e = w.spawn((part, Transform::from_rotation(flip)));
+                            // Index 1 is the silver rim face; tag it so the garage can swap the alloy.
+                            if i == 1 {
+                                e.insert(crate::garage::RimFace);
+                            }
                         }
                     });
                     root.spawn((Hub { front }, at, Visibility::default())).with_children(|h| {

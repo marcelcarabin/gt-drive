@@ -18,6 +18,14 @@ pub struct CarMats {
 #[derive(Component)]
 pub struct Neon;
 
+/// The alternate alloy rim meshes, inserted by the car's spawn (5/7/10-spoke).
+#[derive(Resource)]
+pub struct RimMeshes(pub Vec<Handle<Mesh>>);
+
+/// Tags each wheel's silver rim face so the garage can swap its mesh.
+#[derive(Component)]
+pub struct RimFace;
+
 /// Paint colours: name and sRGB. The first is the stock near-black.
 const PAINTS: [(&str, u8, u8, u8); 9] = [
     ("Deep Black", 5, 5, 6),
@@ -44,6 +52,7 @@ pub struct Garage {
     paint: usize,
     finish: usize,
     rim: usize,
+    rim_style: usize,
     tint: usize,
     neon_on: bool,
     neon: usize,
@@ -53,7 +62,7 @@ pub struct Garage {
 
 impl Default for Garage {
     fn default() -> Garage {
-        Garage { open: false, paint: 0, finish: 0, rim: 0, tint: 0, neon_on: false, neon: 0, power: 1.0, grip: 1.0 }
+        Garage { open: false, paint: 0, finish: 0, rim: 0, rim_style: 0, tint: 0, neon_on: false, neon: 0, power: 1.0, grip: 1.0 }
     }
 }
 
@@ -62,6 +71,7 @@ enum Action {
     Paint(usize),
     Finish(usize),
     Rim(usize),
+    RimStyle(usize),
     Tint(usize),
     NeonToggle,
     Neon(usize),
@@ -87,7 +97,7 @@ pub fn plugin(app: &mut App) {
 pub fn build(mut commands: Commands, ui: Res<Ui>, mut garage: ResMut<Garage>) {
     // Self-check: GTI_GARAGE opens the panel with a loud preset so a screenshot shows it.
     if std::env::var("GTI_GARAGE").is_ok() {
-        *garage = Garage { open: true, paint: 2, finish: 1, rim: 2, tint: 2, neon_on: true, neon: 1, power: 1.25, grip: 1.15 };
+        *garage = Garage { open: true, paint: 2, finish: 1, rim: 2, rim_style: 2, tint: 2, neon_on: true, neon: 1, power: 1.25, grip: 1.15 };
     }
     let tf = |s: f32| TextFont { font: ui.font.clone().into(), font_size: bevy::text::FontSize::Px(s), ..default() };
     let root = commands
@@ -116,6 +126,7 @@ pub fn build(mut commands: Commands, ui: Res<Ui>, mut garage: ResMut<Garage>) {
         row(p, &tf, "Paint", PAINTS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Paint(i), Color::srgb_u8(r, g, b))).collect());
         row(p, &tf, "Finish", FINISHES.iter().enumerate().map(|(i, _)| (Action::Finish(i), Color::srgb(0.3, 0.3, 0.34))).collect());
         row(p, &tf, "Rims", RIMS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Rim(i), Color::srgb_u8(r, g, b))).collect());
+        row(p, &tf, "Alloy (5 / 7 / 10 spoke)", (0..3).map(|i| (Action::RimStyle(i), Color::srgb(0.55, 0.56, 0.58))).collect());
         row(p, &tf, "Window tint", TINTS.iter().enumerate().map(|(i, &(_, a))| (Action::Tint(i), Color::srgba(0.1, 0.12, 0.14, a))).collect());
         row(p, &tf, "Neon", std::iter::once((Action::NeonToggle, Color::srgb(0.4, 0.4, 0.4))).chain(NEONS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Neon(i), Color::srgb(r.min(1.0), g.min(1.0), b.min(1.0))))).collect());
 
@@ -178,6 +189,7 @@ fn click(inter: Query<(&Interaction, &GButton), Changed<Interaction>>, mut garag
             Action::Paint(n) => garage.paint = n,
             Action::Finish(n) => garage.finish = n,
             Action::Rim(n) => garage.rim = n,
+            Action::RimStyle(n) => garage.rim_style = n,
             Action::Tint(n) => garage.tint = n,
             Action::NeonToggle => garage.neon_on = !garage.neon_on,
             Action::Neon(n) => {
@@ -200,7 +212,19 @@ fn apply(
     mut neon: Query<&mut Visibility, With<Neon>>,
     mut panel: Query<&mut Visibility, (With<GaragePanel>, Without<Neon>)>,
     mut tune: Query<&mut Text, With<TuneText>>,
+    rim_meshes: Option<Res<RimMeshes>>,
+    mut rim_faces: Query<&mut Mesh3d, With<RimFace>>,
 ) {
+    // Swap every wheel's rim face to the chosen alloy design.
+    if let Some(rm) = &rim_meshes {
+        if let Some(h) = rm.0.get(garage.rim_style) {
+            for mut mesh in &mut rim_faces {
+                if mesh.0 != *h {
+                    mesh.0 = h.clone();
+                }
+            }
+        }
+    }
     if let Ok(mut v) = panel.single_mut() {
         *v = if garage.open { Visibility::Inherited } else { Visibility::Hidden };
     }
