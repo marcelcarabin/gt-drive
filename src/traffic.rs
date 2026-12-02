@@ -4,6 +4,7 @@
 
 use crate::car::{layer_road_top, Car};
 use crate::MapRes;
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::camera::visibility::VisibilityRange;
 use std::collections::HashMap;
 use bevy::prelude::*;
@@ -155,7 +156,11 @@ fn drive_traffic(
             let k = (assets.rand() * n as f32) as usize % n;
             let mesh = assets.meshes[k].clone();
             let tf = Transform::from_xyz(t.pos.x, ground, t.pos.y).with_rotation(Quat::from_rotation_y(-t.heading));
-            commands.spawn((t, Mesh3d(mesh), MeshMaterial3d(assets.mat.clone()), VisibilityRange { start_margin: 0.0..0.0, end_margin: 500.0..520.0, use_aabb: true }, tf));
+            let mut ec = commands.spawn((t, Mesh3d(mesh), MeshMaterial3d(assets.mat.clone()), tf));
+            // VisibilityRange triggers Bevy's broken WebGL2 binding-14 layout; native only.
+            #[cfg(not(target_arch = "wasm32"))]
+            ec.insert(VisibilityRange { start_margin: 0.0..0.0, end_margin: 500.0..520.0, use_aabb: true });
+            let _ = &ec;
         }
     }
 

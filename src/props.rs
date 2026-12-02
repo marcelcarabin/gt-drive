@@ -6,6 +6,7 @@
 
 use crate::map::*;
 use bevy::asset::RenderAssetUsages;
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::camera::visibility::VisibilityRange;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::NotShadowCaster;
@@ -2450,12 +2451,11 @@ pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: Res
             Layer::Leaf => (leaf.clone(), 800.0),
             Layer::Car => (gloss.clone(), 900.0),
         };
-        let range = VisibilityRange {
-            start_margin: 0.0..0.0,
-            end_margin: far..far,
-            use_aabb: true,
-        };
-        let mut e = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat), range));
+        let mut e = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat)));
+        // VisibilityRange (LOD culling) drives Bevy's broken binding-14 layout on WebGL2, which
+        // quits the renderer; skip it on the web build and keep the perf win natively.
+        #[cfg(not(target_arch = "wasm32"))]
+        e.insert(VisibilityRange { start_margin: 0.0..0.0, end_margin: far..far, use_aabb: true });
         if matches!(layer, Layer::Wire | Layer::Small) {
             e.insert(NotShadowCaster);
         }

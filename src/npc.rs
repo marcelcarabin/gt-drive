@@ -5,6 +5,7 @@
 use crate::car::{layer_road_top, Car};
 use crate::map::RoadKind;
 use crate::MapRes;
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::camera::visibility::VisibilityRange;
 use bevy::prelude::*;
 use std::collections::HashMap;
@@ -198,9 +199,11 @@ fn spawn_npc(commands: &mut Commands, a: &mut NpcAssets, npc: Npc, ground: f32) 
     let lean: f32 = if cyclist { 0.9 } else { 0.0 };
     let tf = Transform::from_xyz(npc.pos.x, ground, npc.pos.y).with_rotation(Quat::from_rotation_y(-npc.heading));
 
-    commands
-        .spawn((npc, tf, Visibility::default(), VisibilityRange { start_margin: 0.0..0.0, end_margin: 170.0..185.0, use_aabb: true }))
-        .with_children(|c| {
+    let mut ec = commands.spawn((npc, tf, Visibility::default()));
+    // VisibilityRange triggers Bevy's broken WebGL2 binding-14 layout; native only.
+    #[cfg(not(target_arch = "wasm32"))]
+    ec.insert(VisibilityRange { start_margin: 0.0..0.0, end_margin: 170.0..185.0, use_aabb: true });
+    ec.with_children(|c| {
             // Torso, pitched forward for a cyclist.
             let torso_c = Vec3::new(lean.sin() * 0.18, hips_y + 0.30 * lean.cos(), 0.0);
             c.spawn((Mesh3d(cube.clone()), MeshMaterial3d(shirt.clone()), Transform { translation: torso_c, rotation: Quat::from_rotation_z(lean), scale: Vec3::new(0.26, 0.56, 0.34), ..default() }));

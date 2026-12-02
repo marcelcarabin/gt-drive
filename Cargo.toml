@@ -4,14 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-bevy = { version = "0.20", features = ["wav"] }
-earcutr = "0.5"
-
-# WebGL2 has no storage buffers; without this feature Bevy compiles the storage-buffer render
-# path and the pbr pipeline fails to build in the browser (binding 14 mismatch). Enable it only
-# for the wasm build so the native build keeps its full-fat renderer.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+# webgl2: without it the wasm build compiles the storage-buffer render path and the pbr pipeline
+# fails to build in the browser (binding 14 mismatch), quitting the renderer. The feature is
+# internally gated to wasm, so it is a no-op for the native build.
 bevy = { version = "0.20", features = ["wav", "webgl2"] }
+earcutr = "0.5"
 
 [profile.dev]
 opt-level = 1
