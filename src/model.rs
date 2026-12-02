@@ -1332,6 +1332,9 @@ fn sky_cubemap() -> Image {
 /// Gives the camera the sky as its reflection source, once. Bevy filters the sky again every
 /// frame while the generator is there, which is costly, and our sky never changes: so once the
 /// filter has surely run (its shaders load in the background), keep only the finished result.
+/// Native: filter the sky with the GPU generator (best quality), then drop the generator once the
+/// filtered result is baked, because our sky never changes.
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::type_complexity)]
 fn add_reflections(
     mut commands: Commands,
@@ -1352,6 +1355,27 @@ fn add_reflections(
         if *frames > 120 && *since > 5.0 {
             commands.entity(cam).remove::<GeneratedEnvironmentMapLight>();
         }
+    }
+}
+
+/// Web: WebGL2 has no compute, so the GPU env-map generator can't run and the paint would be flat
+/// black. Instead give the camera a plain EnvironmentMapLight straight from the static sky cubemap
+/// (with a mip chain for rougher surfaces), once. The glossy clearcoat then reflects the sky, which
+/// is what makes the car read as real.
+#[cfg(target_arch = "wasm32")]
+fn add_reflections(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    bare: Query<Entity, (With<Camera3d>, Without<EnvironmentMapLight>)>,
+) {
+    for cam in &bare {
+        let map = images.add(sky_cubemap());
+        commands.entity(cam).insert(EnvironmentMapLight {
+            diffuse_map: map.clone(),
+            specular_map: map,
+            intensity: SKY_LIGHT,
+            ..default()
+        });
     }
 }
 
