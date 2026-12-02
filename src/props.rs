@@ -16,7 +16,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
 
-const TILE: f32 = 200.0;
+const TILE: f32 = 800.0;
 /// How far a flat detail (lamp, plate, lettering) stands off the surface under it.
 const PROUD: f32 = 0.02;
 /// Porches reach this far out from house walls, beyond the building outline.
