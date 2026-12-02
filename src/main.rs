@@ -133,6 +133,8 @@ fn main() {
         .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, traffic::plugin, npc::plugin, daynight::plugin, garage::plugin, weather::plugin))
         .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup, traffic::setup, npc::setup), (game::build, daynight::setup, garage::build)).chain())
         .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain());
+    #[cfg(target_arch = "wasm32")]
+    app.add_systems(Update, web_cull);
     // GTI_DIAG prints frame time / FPS to the log, for the performance pass.
     if std::env::var("GTI_DIAG").is_ok() {
         app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));
@@ -142,6 +144,43 @@ fn main() {
 
 fn load_map(mut commands: Commands) {
     commands.insert_resource(MapRes(Map::load(&map_bytes())));
+}
+
+/// Web build only: the distance past which this mesh is hidden. Stands in for VisibilityRange,
+/// whose GPU binding is broken on WebGL2 (bevyengine/bevy#21309).
+#[cfg(target_arch = "wasm32")]
+#[derive(Component)]
+pub struct WebCull(pub f32);
+
+/// Hide prop tiles beyond their cull distance from the camera, so far geometry stops drawing and
+/// the web frame rate holds — the CPU-side equivalent of VisibilityRange.
+#[cfg(target_arch = "wasm32")]
+fn web_cull(
+    cam: Query<&Transform, With<Camera3d>>,
+    mut q: Query<(&WebCull, &bevy::camera::primitives::Aabb, &mut Visibility)>,
+) {
+    let Ok(cam) = cam.single() else { return };
+    let eye = cam.translation;
+    let mut shown = 0u32;
+    let mut hidden = 0u32;
+    for (cull, aabb, mut vis) in &mut q {
+        let c = aabb.center;
+        // Tiles are big; the AABB half-extent is added so a tile is kept while any of it is near.
+        let reach = cull.0 * 0.55 + aabb.half_extents.length();
+        let d = Vec3::new(c.x, c.y, c.z).distance(eye);
+        let want = if d > reach { Visibility::Hidden } else { Visibility::Inherited };
+        if want == Visibility::Hidden {
+            hidden += 1;
+        } else {
+            shown += 1;
+        }
+        if *vis != want {
+            *vis = want;
+        }
+    }
+    if std::env::var("GTI_DIAG").is_ok() {
+        info!("web_cull shown {shown} hidden {hidden}");
+    }
 }
 
 /// Browser build: the map is baked into the wasm so there is no file to read.

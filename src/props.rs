@@ -2453,9 +2453,12 @@ pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: Res
         };
         let mut e = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat)));
         // VisibilityRange (LOD culling) drives Bevy's broken binding-14 layout on WebGL2, which
-        // quits the renderer; skip it on the web build and keep the perf win natively.
+        // quits the renderer. On native use it; on the web do the same distance cull on the CPU
+        // (WebCull) so far tiles stop drawing and the frame rate holds.
         #[cfg(not(target_arch = "wasm32"))]
         e.insert(VisibilityRange { start_margin: 0.0..0.0, end_margin: far..far, use_aabb: true });
+        #[cfg(target_arch = "wasm32")]
+        e.insert(crate::WebCull(far));
         if matches!(layer, Layer::Wire | Layer::Small) {
             e.insert(NotShadowCaster);
         }
