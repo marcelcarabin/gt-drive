@@ -9,7 +9,8 @@
       // matchMedia("(resolution: <dpr>dppx)") and asserts it matches; a faked dpr of 1 on a
       // retina display (real 2dppx) fails that assert and panics at startup. The leaf geometry
       // was cut enough that the native 2x framebuffer renders without running the GL backend
-      // out of memory.
+      // out of memory. (Shrinking the canvas backing store to render fewer pixels was tried and
+      // reverted: it desynced winit's size, pushing the HUD offscreen and skewing the camera.)
 
       // Stop the sound while the tab is hidden or the window is not focused: track every
       // AudioContext the engine creates and suspend/resume it on visibility and focus changes.
