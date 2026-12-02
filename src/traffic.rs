@@ -138,12 +138,12 @@ fn drive_traffic(
     time: Res<Time>,
     net: Option<Res<Net>>,
     assets: Option<ResMut<Assets_>>,
-    cars: Query<&Car>,
+    mut cars: Query<&mut Car>,
     mut q: Query<(Entity, &mut Traffic, &mut Transform)>,
     mut commands: Commands,
 ) {
     let (Some(net), Some(mut assets)) = (net, assets) else { return };
-    let Ok(player) = cars.single() else { return };
+    let Ok(mut player) = cars.single_mut() else { return };
     let dt = time.delta_secs().min(0.05);
     let ground = layer_road_top();
 
@@ -192,6 +192,23 @@ fn drive_traffic(
         t.speed += (ceiling - t.speed) * (dt * rate).min(1.0);
 
         advance(&net, &mut assets, &mut t, dt);
+
+        // Physical collision: push the player clear and bleed off speed into the hit.
+        const HIT: f32 = 4.6; // sum of player and traffic radii
+        let d = player.pos - t.pos;
+        let dist = d.length();
+        if dist < HIT {
+            let old = player.vel.length();
+            let n = if dist > 1e-3 { d / dist } else { Vec2::X };
+            player.pos += n * (HIT - dist);
+            let into = player.vel.dot(n);
+            if into < 0.0 {
+                player.vel -= n * into * 1.6;
+            }
+            player.vel = player.vel.clamp_length_max(old);
+            player.impact = player.impact.max(old);
+            t.pos -= n * (HIT - dist) * 0.3;
+        }
 
         tf.translation = Vec3::new(t.pos.x, ground, t.pos.y);
         tf.rotation = Quat::from_rotation_y(-t.heading);

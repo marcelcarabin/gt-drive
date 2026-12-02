@@ -34,6 +34,10 @@ struct Npc {
     cruise: f32,
     /// Distance walked, for the walking bob.
     phase: f32,
+    /// Seconds left lying knocked down, or None while walking.
+    down: Option<f32>,
+    /// Horizontal direction the car flung this one, used for the fall.
+    knock_dir: Vec2,
 }
 
 /// The walkable network: each road's polyline, the sideways offset a walker keeps from its
@@ -170,7 +174,7 @@ fn pick_spawn(foot: &Foot, a: &mut NpcAssets, centre: Vec2, kind: Kind) -> Optio
             Kind::Cyclist => 4.5 + a.rand() * 1.8,
         };
         let v = (fr.pts[to] - pos).normalize_or_zero();
-        return Some(Npc { kind, road, to, dir: if forward { 1 } else { -1 }, pos, heading: v.y.atan2(v.x), speed: cruise * 0.5, cruise, phase: 0.0 });
+        return Some(Npc { kind, road, to, dir: if forward { 1 } else { -1 }, pos, heading: v.y.atan2(v.x), speed: cruise * 0.5, cruise, phase: 0.0, down: None, knock_dir: Vec2::ZERO });
     }
     None
 }
@@ -233,6 +237,9 @@ fn spawn_npc(commands: &mut Commands, a: &mut NpcAssets, npc: Npc, ground: f32) 
 fn animate(npcs: Query<&Npc>, mut limbs: Query<(&Limb, &ChildOf, &mut Transform)>) {
     for (limb, parent, mut t) in &mut limbs {
         let Ok(npc) = npcs.get(parent.parent()) else { continue };
+        if npc.down.is_some() {
+            continue; // Limbs freeze while knocked flat.
+        }
         let cyclist = npc.kind == Kind::Cyclist;
         if cyclist {
             // Pedal: legs rotate out of phase; arms stay on the bars.
@@ -294,6 +301,30 @@ fn walk(time: Res<Time>, foot: Option<Res<Foot>>, assets: Option<ResMut<NpcAsset
                 commands.entity(e).despawn();
                 continue;
             }
+        }
+        // Knocked flat: lie still, count down, then pop back up on relocate above.
+        if let Some(t) = n.down {
+            let left = t - dt;
+            if left <= 0.0 {
+                // Up again: drop it somewhere fresh next frame via the recycle path.
+                n.pos += Vec2::splat(KEEP);
+                continue;
+            }
+            n.down = Some(left);
+            // Tip the body flat, away from the car, and slide a little on the first beat.
+            let slide = (0.3 - (1.8 - left)).max(0.0) / 0.3;
+            let step = n.knock_dir * (n.speed.max(6.0) * slide * dt);
+            n.pos += step;
+            let axis = Vec3::new(n.knock_dir.y, 0.0, -n.knock_dir.x).normalize_or(Vec3::X);
+            tf.translation = Vec3::new(n.pos.x, ground + 0.3, n.pos.y);
+            tf.rotation = Quat::from_axis_angle(axis, std::f32::consts::FRAC_PI_2);
+            continue;
+        }
+        // Car runs it over? Knock it flat for 1.8s.
+        if n.pos.distance(player.pos) < 3.0 && player.speed().abs() > 3.0 {
+            n.down = Some(1.8);
+            n.knock_dir = (n.pos - player.pos).normalize_or(Vec2::X);
+            continue;
         }
         // A cyclist slows if the player car is right on top of it; pedestrians just walk.
         let fwd = Vec2::from_angle(n.heading);
