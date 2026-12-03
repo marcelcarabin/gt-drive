@@ -44,6 +44,10 @@ const ARCH_R: f32 = 0.338;
 const DROP: f32 = 0.018;
 /// Wheel rim size, 1 = a rim edge of 0.23 m radius.
 const RIM: f32 = 1.15;
+/// The garage alloys on the model's wheels: shrunk to sit inside its tyre, and moved along the axle
+/// (outwards) to line up with its rim's face.
+const MODEL_RIM_SCALE: f32 = 0.92;
+const MODEL_RIM_Z: f32 = 0.0;
 /// Exhaust tips across the car: one round tip at each end of the diffuser, as on the
 /// user's car (and every standard Mk6 GTI).
 const EXHAUSTS: [f32; 2] = [-0.56, 0.56];
@@ -1049,6 +1053,61 @@ fn build_rim(spokes: usize) -> Surf {
     bright
 }
 
+/// A real alloy design: a dished disc with `n` windows between the spokes (`between`, drawn in
+/// one segment's frame: x out from the centre, y across, both / RIM) and optionally a slot down
+/// the middle of each spoke (`slot`, narrowed by its shrink), so each spoke splits in two.
+/// Two-tone wheels return their pockets (window walls and chamfers) separately, for gloss black
+/// against the face; otherwise the second surface is a speck hidden behind the centre cap.
+fn build_design(n: usize, between: &[(f32, f32)], slot: Option<(&[(f32, f32)], f32)>, two_tone: bool) -> (Surf, Surf) {
+    let seg = TAU / n as f32;
+    let mut bright = revolve(&[(0.229, 0.094), (0.2295, 0.101), (0.225, 0.104), (0.219, 0.101), (0.216, 0.094)].map(|(r, z)| (r * RIM, z)), 32, 35.0);
+    let dish = |r: f32| curve(&[(0.0, 0.074), (0.05, 0.078), (0.10, 0.086), (0.16, 0.094), (0.217, 0.096)], r);
+    let disc = [0.0, 0.045, 0.085, 0.110, 0.135, 0.160, 0.183, 0.201, 0.217].map(|r| (r * RIM, dish(r)));
+    let face = revolve(&disc, 30, 60.0);
+    // Folds the disc onto one segment: turn 0 centres it between two spokes, half a segment on a spoke.
+    let fold = |q: Vec3, turn: f32| {
+        let a = (q.y.atan2(q.x) + turn).rem_euclid(seg) - seg / 2.0;
+        Vec2::from_angle(a) * q.truncate().length() / RIM
+    };
+    let d = |q: Vec3| {
+        let w = poly(fold(q, 0.0), between, 0.0);
+        slot.map_or(w, |(sl, shrink)| w.min(poly(fold(q, seg / 2.0), sl, 0.0) + shrink))
+    };
+    let (face, edge, cut) = face.carve(2, |_, _| true, |q| d(q) - 0.022);
+    let (chamfer, _, inner) = edge.carve(1, |_, _| true, |q| d(q) - 0.015);
+    let mut accent = Surf::default();
+    {
+        let pocket = if two_tone { &mut accent } else { &mut bright };
+        pocket.add(walls(&cut, |_| Vec3::Z * -0.006));
+        pocket.add(chamfer.moved(Vec3::Z * -0.006));
+        pocket.add(walls(&inner, |_| Vec3::Z * -0.065));
+    }
+    bright.add(face);
+    bright.add(revolve(&[(0.034, 0.070), (0.034, 0.086), (0.030, 0.089), (0.027, 0.087)], 20, 35.0));
+    if !two_tone {
+        accent.add(revolve(&[(0.004, 0.05), (0.0, 0.05)], 6, 35.0));
+    }
+    (bright, accent)
+}
+
+/// The alloys offered in the garage, as (face, pocket) surfaces. 0 stands in for the model's own
+/// wheel on the code-built car (the old 5-spoke); 1 Detroit, the Mk6 GTI's 18" two-tone five
+/// split-spoke (machined face, black pockets), as on the user's car; 2 Denver, the 17" five
+/// twin-spoke; 3 a plain ten-spoke.
+fn alloy_designs() -> Vec<(Surf, Surf)> {
+    let speck = || revolve(&[(0.004, 0.05), (0.0, 0.05)], 6, 35.0);
+    let detroit = [(0.100, -0.012), (0.100, 0.012), (0.125, 0.040), (0.158, 0.060), (0.180, 0.064), (0.189, 0.040), (0.191, 0.0), (0.189, -0.040), (0.180, -0.064), (0.158, -0.060), (0.125, -0.040)];
+    let detroit_slot = [(0.122, 0.0), (0.150, -0.003), (0.190, -0.007), (0.190, 0.007), (0.150, 0.003)];
+    let denver = [(0.098, -0.014), (0.098, 0.014), (0.122, 0.046), (0.155, 0.066), (0.180, 0.070), (0.190, 0.044), (0.192, 0.0), (0.190, -0.044), (0.180, -0.070), (0.155, -0.066), (0.122, -0.046)];
+    let denver_slot = [(0.112, 0.0), (0.140, -0.007), (0.172, -0.013), (0.180, 0.0), (0.172, 0.013), (0.140, 0.007)];
+    vec![
+        (build_rim(5), speck()),
+        build_design(5, &detroit, Some((&detroit_slot, 0.018)), true),
+        build_design(5, &denver, Some((&denver_slot, 0.020)), false),
+        (build_rim(10), speck()),
+    ]
+}
+
 /// The optional body kit: side skirts, a front splitter and a rear diffuser, all in gloss black.
 /// One mesh, parented to the body and hidden until the garage turns it on.
 fn build_kit() -> Surf {
@@ -1135,6 +1194,7 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
     .map(|(s, m)| (Mesh3d(meshes.add(s.mesh())), MeshMaterial3d(m), Transform::from_xyz(0.0, -DROP, 0.0)));
     // Clear, so it must not shade the inside of the lamps.
     let clear = (Mesh3d(meshes.add(p.lens.mesh())), MeshMaterial3d(lens), NotShadowCaster, Transform::from_xyz(0.0, -DROP, 0.0));
+    let wheel_black_pocket = mats.add(solid(Color::srgb(0.01, 0.01, 0.011), 0.2, 0.0));
     let wheel = [(tyre, rubber), (bright, silver.clone()), (dark, wheel_black)].map(|(s, m)| (Mesh3d(meshes.add(s.mesh())), MeshMaterial3d(m)));
     let brake = [(disc, steel), (caliper, caliper_red)].map(|(s, m)| (Mesh3d(meshes.add(s.mesh())), MeshMaterial3d(m)));
 
@@ -1147,9 +1207,10 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
     let neon = (crate::garage::Neon, Mesh3d(meshes.add(Plane3d::default().mesh().size(4.4, 1.8))), MeshMaterial3d(neon_mat.clone()), NotShadowCaster, NotShadowReceiver, Visibility::Hidden, Transform::from_xyz(-0.15, 0.06, 0.0));
     // Let the garage recolour paint, rims, glass and the neon live.
     commands.insert_resource(crate::garage::CarMats { paint: paint.clone(), rims: silver.clone(), glass: glass.clone(), neon: neon_mat });
-    // Alternate alloy designs, swapped live from the garage: 5-spoke (stock), 7-spoke, 10-spoke.
-    let rim_meshes: Vec<Handle<Mesh>> = [5usize, 7, 10].iter().map(|&n| meshes.add(build_rim(n).mesh())).collect();
-    commands.insert_resource(crate::garage::RimMeshes(rim_meshes));
+    // Alloy designs, swapped live from the garage (see alloy_designs).
+    let (faces, pockets): (Vec<Handle<Mesh>>, Vec<Handle<Mesh>>) = alloy_designs().into_iter().map(|(f, p)| (meshes.add(f.mesh()), meshes.add(p.mesh()))).unzip();
+    let pocket_mesh = pockets[0].clone();
+    commands.insert_resource(crate::garage::RimMeshes { faces, pockets });
 
     commands
         .spawn((Transform::default(), Visibility::default(), car))
@@ -1176,7 +1237,13 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
                             if i == 1 {
                                 e.insert(crate::garage::RimFace);
                             }
+                            // Index 2 is the dark barrel; with the model it only shows under a garage alloy.
+                            if i == 2 {
+                                e.insert(crate::garage::RimBarrel);
+                            }
                         }
+                        // The two-tone pockets, swapped with the face.
+                        w.spawn((crate::garage::RimPocket, Mesh3d(pocket_mesh.clone()), MeshMaterial3d(wheel_black_pocket.clone()), Procedural, Transform::from_rotation(flip)));
                     });
                     root.spawn((Hub { front }, at, Visibility::default())).with_children(|h| {
                         h.spawn((brake[0].clone(), Procedural, Transform::from_rotation(flip)));
@@ -1243,8 +1310,8 @@ pub fn url_param(key: &str) -> String {
 
 /// Tell the page's loading screen the game is up: the car exists, the local model (if any) is
 /// shown or failed to load, and a few frames have gone by so the first picture is on screen.
-fn splash_ready(mut frames: Local<u32>, assets: Res<AssetServer>, bodies: Query<(), With<Body>>, models: Query<(&WorldAssetRoot, &Visibility), With<LocalModel>>) {
-    if *frames > 10 || bodies.is_empty() {
+fn splash_ready(mut frames: Local<u32>, assets: Res<AssetServer>, props: Option<Res<crate::props::PropsBuilt>>, bodies: Query<(), With<Body>>, models: Query<(&WorldAssetRoot, &Visibility), With<LocalModel>>) {
+    if *frames > 10 || bodies.is_empty() || props.is_none() {
         return;
     }
     if models.iter().any(|(root, vis)| *vis == Visibility::Hidden && !assets.load_state(root.0.id()).is_failed()) {
@@ -1293,12 +1360,26 @@ fn local_model_ready(
     procedural: Query<Entity, With<Procedural>>,
     wheels: Query<(Entity, &Wheel, &Transform)>,
     car_mats: Option<Res<crate::garage::CarMats>>,
+    rim_parts: Query<Entity, Or<(With<crate::garage::RimFace>, With<crate::garage::RimPocket>, With<crate::garage::RimBarrel>)>>,
 ) {
     let root = ready.entity;
     commands.entity(root).insert(Visibility::Inherited);
     for e in &procedural {
         commands.entity(e).insert(Visibility::Hidden);
     }
+    // The garage alloys are drawn for our own 0.264 m rim; the model's tyre seats a 0.243 m one.
+    for e in &rim_parts {
+        let rotation = transforms.get(e).map(|t| t.rotation).unwrap_or_default();
+        commands.entity(e).insert(Transform { rotation, scale: Vec3::splat(MODEL_RIM_SCALE), translation: Vec3::Z * MODEL_RIM_Z });
+    }
+    // Is `e` part of one of the model's four wheels (not its brakes or the cabin)?
+    let in_wheel = |mut e: Entity| loop {
+        if names.get(e).is_ok_and(|n| n.as_str().starts_with("WHEEL_")) {
+            return true;
+        }
+        let Ok(p) = parents.get(e) else { return false };
+        e = p.parent();
+    };
     let root_at = transforms.get(root).copied().unwrap_or_default();
     // A node's place in the car frame: the scene root's transform times every transform below it.
     let in_car = |mut e: Entity| {
@@ -1324,8 +1405,14 @@ fn local_model_ready(
                 "Paint" | "Paint_roof" => {
                     commands.entity(e).insert(MeshMaterial3d(cm.paint.clone()));
                 }
-                "rims_black" => {
-                    commands.entity(e).insert(MeshMaterial3d(cm.rims.clone()));
+                // The model's own alloy (its centre badge is lights_chrome): the garage's rim
+                // colour, hidden when the garage fits another design. The same plastic is in the
+                // cabin and rims_black is the brake hubs, so only the wheels' own parts.
+                "plastic_smooth_int" | "lights_chrome" if in_wheel(e) => {
+                    commands.entity(e).insert(crate::garage::ModelRim);
+                    if name.0 == "plastic_smooth_int" {
+                        commands.entity(e).insert(MeshMaterial3d(cm.rims.clone()));
+                    }
                 }
                 "GlassMtl" | "GlassDarkMtl" => {
                     commands.entity(e).insert(MeshMaterial3d(cm.glass.clone()));

@@ -20,13 +20,34 @@ pub struct CarMats {
 #[derive(Component)]
 pub struct Neon;
 
-/// The alternate alloy rim meshes, inserted by the car's spawn (5/7/10-spoke).
+/// The alloy designs' meshes, inserted by the car's spawn, one per ALLOYS entry: the rim face
+/// (painted the rim colour) and its pockets (gloss black on two-tone designs).
 #[derive(Resource)]
-pub struct RimMeshes(pub Vec<Handle<Mesh>>);
+pub struct RimMeshes {
+    pub faces: Vec<Handle<Mesh>>,
+    pub pockets: Vec<Handle<Mesh>>,
+}
 
 /// Tags each wheel's silver rim face so the garage can swap its mesh.
 #[derive(Component)]
 pub struct RimFace;
+
+/// Tags each wheel's rim pockets, swapped along with the face.
+#[derive(Component)]
+pub struct RimPocket;
+
+/// Tags each code-built wheel's dark barrel and hub, shown on the model's wheels only under a
+/// garage alloy.
+#[derive(Component)]
+pub struct RimBarrel;
+
+/// Tags the parts of the model's own alloys (the stock choice), hidden under any other design.
+#[derive(Component)]
+pub struct ModelRim;
+
+/// Alloy designs, in the order of `model::alloy_designs`. Stock is the model's own wheel (on
+/// the code-built car, its plain five-spoke).
+const ALLOYS: [&str; 4] = ["Stock", "Detroit 18\"", "Denver 17\"", "Ten-spoke"];
 
 /// Tags the body-kit mesh (skirts, splitter, diffuser) so the garage can show or hide it.
 #[derive(Component)]
@@ -52,9 +73,40 @@ const TINTS: [(&str, f32); 4] = [("None", 0.74), ("Light", 0.84), ("Medium", 0.9
 /// Neon colours as emissive rgb.
 const NEONS: [(&str, f32, f32, f32); 6] = [("Cyan", 0.0, 1.6, 2.4), ("Pink", 2.4, 0.2, 1.4), ("Green", 0.2, 2.4, 0.3), ("Red", 2.6, 0.1, 0.1), ("Blue", 0.2, 0.4, 2.8), ("White", 1.8, 1.8, 2.0)];
 
+/// A showroom camera shot in the car's frame: the target point (`fwd` along the heading, `side` to the
+/// car's right, `up`), and the eye's `yaw` off the heading (0 behind, PI/2 on the left, PI in front),
+/// `pitch` above the target and `dist` from it. The garage camera swings to the shot of whatever
+/// was last changed, so the part being changed is in view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shot {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub dist: f32,
+    pub fwd: f32,
+    pub side: f32,
+    pub up: f32,
+}
+
+/// Front-left three-quarter: the whole car, for paint and finish.
+const SHOT_PAINT: Shot = Shot { yaw: 2.35, pitch: 0.2, dist: 6.4, fwd: -0.25, side: 0.0, up: 0.65 };
+/// Close on the front-left wheel, a little ahead of it so the rim face shows.
+const SHOT_WHEEL: Shot = Shot { yaw: 1.95, pitch: 0.1, dist: 2.7, fwd: 1.02, side: -0.77, up: 0.32 };
+/// Low front-left: splitter and side skirt.
+const SHOT_KIT: Shot = Shot { yaw: 2.2, pitch: 0.06, dist: 5.6, fwd: -0.1, side: 0.0, up: 0.35 };
+/// Left side at window height.
+const SHOT_GLASS: Shot = Shot { yaw: 1.85, pitch: 0.16, dist: 5.2, fwd: -0.4, side: 0.0, up: 1.1 };
+/// Floor level, to see the glow under the car.
+const SHOT_NEON: Shot = Shot { yaw: 2.05, pitch: -0.02, dist: 5.0, fwd: -0.27, side: 0.0, up: 0.2 };
+/// Rear-left three-quarter: exhausts, for tuning.
+const SHOT_TUNE: Shot = Shot { yaw: 0.75, pitch: 0.18, dist: 6.0, fwd: -0.4, side: 0.0, up: 0.6 };
+
 #[derive(Resource)]
 pub struct Garage {
     pub open: bool,
+    /// The camera shot for what was changed last.
+    pub shot: Shot,
+    /// Bumped whenever a button picks a shot, so the camera drops any mouse-drag offset.
+    pub shot_gen: u32,
     paint: usize,
     finish: usize,
     rim: usize,
@@ -69,7 +121,7 @@ pub struct Garage {
 
 impl Default for Garage {
     fn default() -> Garage {
-        Garage { open: false, paint: 0, finish: 0, rim: 0, rim_style: 0, kit: false, tint: 0, neon_on: false, neon: 0, power: 1.0, grip: 1.0 }
+        Garage { open: false, shot: SHOT_PAINT, shot_gen: 0, paint: 0, finish: 0, rim: 0, rim_style: 0, kit: false, tint: 0, neon_on: false, neon: 0, power: 1.0, grip: 1.0 }
     }
 }
 
@@ -95,6 +147,8 @@ struct GaragePanel;
 #[derive(Component)]
 struct TuneText;
 
+/// Width of the garage panel down the left edge, logical px.
+pub const PANEL_WIDTH: f32 = 360.0;
 const PANEL: Color = Color::srgba(0.03, 0.04, 0.06, 0.92);
 const RED: Color = Color::srgb(0.86, 0.07, 0.10);
 
@@ -106,7 +160,7 @@ pub fn plugin(app: &mut App) {
 pub fn build(mut commands: Commands, ui: Res<Ui>, mut garage: ResMut<Garage>) {
     // Self-check: GTI_GARAGE opens the panel with a loud preset so a screenshot shows it.
     if std::env::var("GTI_GARAGE").is_ok() {
-        *garage = Garage { open: true, paint: 2, finish: 1, rim: 2, rim_style: 2, kit: true, tint: 2, neon_on: true, neon: 1, power: 1.25, grip: 1.15 };
+        *garage = Garage { open: true, shot: SHOT_PAINT, shot_gen: 0, paint: 2, finish: 1, rim: 2, rim_style: 2, kit: true, tint: 2, neon_on: true, neon: 1, power: 1.25, grip: 1.15 };
     }
     let tf = |s: f32| TextFont { font: ui.font.clone().into(), font_size: bevy::text::FontSize::Px(s), ..default() };
     let root = commands
@@ -116,7 +170,7 @@ pub fn build(mut commands: Commands, ui: Res<Ui>, mut garage: ResMut<Garage>) {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
                 top: Val::Px(0.0),
-                width: Val::Px(360.0),
+                width: Val::Px(PANEL_WIDTH),
                 height: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(8.0),
@@ -130,12 +184,12 @@ pub fn build(mut commands: Commands, ui: Res<Ui>, mut garage: ResMut<Garage>) {
         .id();
     commands.entity(root).with_children(|p| {
         p.spawn((Text::new("GARAGE"), tf(32.0), TextColor(Color::WHITE)));
-        p.spawn((Text::new("K or Esc to close · drag mouse to spin"), tf(14.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.6))));
+        p.spawn((Text::new("K or Esc to close · drag mouse or A/D to spin"), tf(14.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.6))));
 
         row(p, &tf, "Paint", PAINTS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Paint(i), Color::srgb_u8(r, g, b))).collect());
         row(p, &tf, "Finish", FINISHES.iter().enumerate().map(|(i, _)| (Action::Finish(i), Color::srgb(0.3, 0.3, 0.34))).collect());
         row(p, &tf, "Rims", RIMS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Rim(i), Color::srgb_u8(r, g, b))).collect());
-        row(p, &tf, "Alloy (5 / 7 / 10 spoke)", (0..3).map(|i| (Action::RimStyle(i), Color::srgb(0.55, 0.56, 0.58))).collect());
+        row(p, &tf, &format!("Alloy ({})", ALLOYS.join(" / ")), (0..ALLOYS.len()).map(|i| (Action::RimStyle(i), Color::srgb(0.55, 0.56, 0.58))).collect());
         row(p, &tf, "Window tint", TINTS.iter().enumerate().map(|(i, &(_, a))| (Action::Tint(i), Color::srgba(0.1, 0.12, 0.14, a))).collect());
         row(p, &tf, "Neon", std::iter::once((Action::NeonToggle, Color::srgb(0.4, 0.4, 0.4))).chain(NEONS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Neon(i), Color::srgb(r.min(1.0), g.min(1.0), b.min(1.0))))).collect());
 
@@ -187,6 +241,10 @@ fn step_button(r: &mut ChildSpawnerCommands, tf: &impl Fn(f32) -> TextFont, labe
 fn toggle(keys: Res<ButtonInput<KeyCode>>, mut garage: ResMut<Garage>) {
     if keys.just_pressed(KeyCode::KeyK) {
         garage.open = !garage.open;
+        if garage.open {
+            garage.shot = SHOT_PAINT;
+            garage.shot_gen += 1;
+        }
     }
     if keys.just_pressed(KeyCode::Escape) {
         garage.open = false;
@@ -212,8 +270,17 @@ fn click(inter: Query<(&Interaction, &GButton), Changed<Interaction>>, mut garag
             }
             Action::Power(d) => garage.power = (garage.power + d).clamp(0.75, 1.4),
             Action::Grip(d) => garage.grip = (garage.grip + d).clamp(0.8, 1.3),
-            Action::Reset => *garage = Garage::default(),
+            Action::Reset => *garage = Garage { open: garage.open, shot_gen: garage.shot_gen, ..Garage::default() },
         }
+        garage.shot = match b.0 {
+            Action::Paint(_) | Action::Finish(_) | Action::Reset => SHOT_PAINT,
+            Action::Rim(_) | Action::RimStyle(_) => SHOT_WHEEL,
+            Action::Kit => SHOT_KIT,
+            Action::Tint(_) => SHOT_GLASS,
+            Action::NeonToggle | Action::Neon(_) => SHOT_NEON,
+            Action::Power(_) | Action::Grip(_) => SHOT_TUNE,
+        };
+        garage.shot_gen += 1;
     }
 }
 
@@ -227,20 +294,28 @@ fn apply(
     mut panel: Query<&mut Visibility, (With<GaragePanel>, Without<Neon>)>,
     mut tune: Query<&mut Text, With<TuneText>>,
     rim_meshes: Option<Res<RimMeshes>>,
-    mut rim_faces: Query<&mut Mesh3d, With<RimFace>>,
+    mut rim_meshes_q: Query<(&mut Mesh3d, Has<RimPocket>), Or<(With<RimFace>, With<RimPocket>)>>,
+    mut rim_parts: Query<(&mut Visibility, Has<ModelRim>), (Or<(With<RimFace>, With<RimPocket>, With<RimBarrel>, With<ModelRim>)>, Without<Neon>, Without<GaragePanel>, Without<BodyKit>)>,
     mut kit: Query<&mut Visibility, (With<BodyKit>, Without<Neon>, Without<GaragePanel>)>,
 ) {
     for mut v in &mut kit {
         v.set_if_neq(if garage.kit { Visibility::Inherited } else { Visibility::Hidden });
     }
-    // Swap every wheel's rim face to the chosen alloy design.
+    // Swap every wheel's rim face and pockets to the chosen alloy design.
     if let Some(rm) = &rim_meshes {
-        if let Some(h) = rm.0.get(garage.rim_style) {
-            for mut mesh in &mut rim_faces {
+        for (mut mesh, pocket) in &mut rim_meshes_q {
+            if let Some(h) = (if pocket { &rm.pockets } else { &rm.faces }).get(garage.rim_style) {
                 if mesh.0 != *h {
                     mesh.0 = h.clone();
                 }
             }
+        }
+    }
+    // With the model loaded, its own alloy is the stock choice and ours stand in for the rest.
+    if rim_parts.iter().any(|(_, model)| model) {
+        let stock = garage.rim_style == 0;
+        for (mut v, model) in &mut rim_parts {
+            v.set_if_neq(if model == stock { Visibility::Inherited } else { Visibility::Hidden });
         }
     }
     if let Ok(mut v) = panel.single_mut() {

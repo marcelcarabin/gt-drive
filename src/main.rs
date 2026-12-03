@@ -143,8 +143,11 @@ fn main() {
         }))
         // NPCs and traffic removed for now (user request 2026-12-02).
         .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, daynight::plugin, garage::plugin, weather::plugin))
-        .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup), (game::build, daynight::setup, garage::build)).chain())
-        .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain());
+        .add_systems(Startup, (load_map, (world::build, home::build, shops::build, setup, sound::setup), (game::build, daynight::setup, garage::build)).chain())
+        // Props are built a few frames later, once the world's meshes have gone to the GPU and
+        // left the wasm heap: building both in one frame ran the browser out of memory.
+        .add_systems(Update, props::build.run_if(third_frame))
+        .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, info_button, mute_button, sound::update, shots, debug_car).chain());
     // Web: every mesh gets its own index buffer. By default Bevy packs all index data into shared
     // slabs, and ANGLE's Metal backend (Chrome on macOS) then keeps a converted copy of the slab
     // per draw offset: the 354-part car model grew the GPU process from 4.7 to 13.8 GB and the game
@@ -181,6 +184,11 @@ fn widen_u16_indices(mut events: MessageReader<AssetEvent<Mesh>>, mut meshes: Re
             mesh.insert_indices(Indices::U32(wide));
         }
     }
+}
+
+fn third_frame(mut n: Local<u32>) -> bool {
+    *n += 1;
+    *n == 3
 }
 
 fn load_map(mut commands: Commands) {
@@ -281,7 +289,7 @@ fn asset_path(name: &str) -> std::path::PathBuf {
 
 /// Places round Moșnița Veche for the number keys, after home: name, latitude, longitude,
 /// and the street to stand on if it matters.
-pub const LANDMARKS: [(&str, f64, f64, Option<&str>); 10] = [
+pub const LANDMARKS: [(&str, f64, f64, Option<&str>); 14] = [
     ("Lidl, Drumul Boilor", 45.732853, 21.313679, None),
     ("La Mădău, Strada Mare", 45.735419, 21.321340, Some("Strada Mare")),
     ("Biserica, centrul Moșniței Vechi", 45.73367, 21.33418, None),
@@ -292,7 +300,15 @@ pub const LANDMARKS: [(&str, f64, f64, Option<&str>); 10] = [
     ("Moșnița Nouă, la biserici", 45.72010, 21.32320, None),
     ("Spre câmp, capătul satului", 45.74000, 21.34500, None),
     ("Cartier Europa", 45.72843, 21.29584, None),
+    ("Timișoara, Piața Victoriei", 45.75365, 21.22530, None),
+    ("Bucovăț", 45.75536, 21.38142, None),
+    ("Bazoșu Nou", 45.75064, 21.41969, None),
+    ("Timișoara, Piața Traian", 45.757554, 21.248562, None),
 ];
+
+/// The places on keys 1-9 (and in the big map's list), in this order; the other landmarks are
+/// still on the map and in the time-trial lap.
+const KEY_ORDER: [&str; 9] = ["Acasă", "Lidl", "La Mădău", "Biserica", "Playland", "Moșnița Nouă", "Timișoara", "Bucovăț", "Bazoșu Nou"];
 
 /// The point nearest `pin` on the drivable street called `name`, with the street's direction.
 fn on_street(map: &Map, pin: Vec2, name: &str) -> Option<(Vec2, Vec2)> {
@@ -362,8 +378,19 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
         s.1 = Vec2::new(5366.0, 1869.0);
         s.2 = Vec2::new(-0.417, -0.909);
     }
+    // Piața Traian: its edge streets are under construction in OpenStreetMap, so the road snap
+    // lands a street away. Stand on the square's south side instead, facing the Serbian church.
+    if let Some(s) = spots.iter_mut().find(|s| s.0.contains("Piața Traian")) {
+        let (a, b) = (proj(45.757490, 21.249500), proj(45.757430, 21.250100));
+        s.1 = a;
+        s.2 = (b - a).normalize();
+    }
     spots.insert(0, ("Acasă: Strada Mare".to_string(), p, d));
-    let start = std::env::var("GTI_AT").ok().and_then(|n| spots.iter().find(|s| s.0.to_lowercase().contains(&n.to_lowercase())).cloned()).unwrap_or_else(|| spots[0].clone());
+    spots.sort_by_key(|s| KEY_ORDER.iter().position(|k| s.0.starts_with(k)).unwrap_or(KEY_ORDER.len()));
+    let start = std::env::var("GTI_AT").ok().and_then(|n| spots.iter().find(|s| s.0.to_lowercase().contains(&n.to_lowercase())).cloned()).unwrap_or_else(|| {
+        // Default start: home (the main street, or the spot saved with G).
+        spots.iter().find(|s| s.0.starts_with("Acasă")).cloned().unwrap_or_else(|| spots[0].clone())
+    });
     let heading = start.2.y.atan2(start.2.x);
     let mut c = Car::new(start.1, heading);
     if std::env::var("GTI_MANUAL").is_ok() {
@@ -451,7 +478,19 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
             p.spawn((Street, Text::new(""), tf(30.0), TextColor(Color::WHITE), shadow));
             p.spawn((Area, Text::new(""), tf(19.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.75)), shadow));
         });
-    commands.spawn((Help, Text::new(HELP), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.92)), Node { position_type: PositionType::Absolute, bottom: Val::Px(24.0), left: Val::Px(24.0), padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)), border_radius: BorderRadius::all(Val::Px(8.0)), ..default() }, BackgroundColor(PANEL)));
+    commands.spawn((Help, Text::new(HELP), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.92)), Node { position_type: PositionType::Absolute, bottom: Val::Px(24.0), left: Val::Px(72.0), padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)), border_radius: BorderRadius::all(Val::Px(8.0)), ..default() }, BackgroundColor(PANEL)));
+    // Round "i" button, bottom left beside the help bar: shows or hides it, as the H key does.
+    commands
+        .spawn((
+            InfoButton,
+            Interaction::default(),
+            Node { position_type: PositionType::Absolute, bottom: Val::Px(24.0), left: Val::Px(24.0), width: Val::Px(36.0), height: Val::Px(36.0), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::all(Val::Px(18.0)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+            BackgroundColor(PANEL),
+            BorderColor::all(GTI_RED),
+        ))
+        .with_children(|b| {
+            b.spawn((Text::new("i"), tf(22.0), TextColor(Color::WHITE), shadow));
+        });
     // Clickable mute toggle, top right. Mirrors the N key.
     commands
         .spawn((
@@ -464,14 +503,6 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
         .with_children(|b| {
             b.spawn((MuteGlyph, Text::new("SOUND"), tf(20.0), TextColor(Color::WHITE), shadow));
         });
-    // Centred "press Enter" banner, shown only while the engine is off.
-    commands
-        .spawn((StartPrompt, Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Percent(50.0), margin: UiRect::new(Val::Px(-200.0), default(), Val::Px(-44.0), default()), width: Val::Px(400.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), padding: UiRect::axes(Val::Px(22.0), Val::Px(16.0)), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::all(Val::Px(12.0)), ..default() }, BackgroundColor(PANEL), BorderColor::all(GTI_RED)))
-        .with_children(|p| {
-            p.spawn((Text::new("Press W to start the engine and drive"), tf(26.0), TextColor(Color::WHITE), shadow));
-            p.spawn((Text::new("Enter starts or stops the engine"), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.7)), shadow));
-        });
-
     // Minimap: a window onto the big map picture, north up.
     let arrow = images.add(arrow_image());
     let mini_zoom = view.scale / MINI_METRES_PER_PX;
@@ -552,7 +583,7 @@ const MINI: f32 = 260.0;
 const MINI_METRES_PER_PX: f32 = 2.2;
 /// Width kept clear on the left of the big map for the list of places.
 const BIG_SIDE: f32 = 360.0;
-const HELP: &str = "Enter start/stop engine · W/S gas, brake · A/D steer · Space handbrake · drag mouse to look · C camera · M map · H help\nT manual (Q/E shift) · R back on road · 0 home · G set home · 1-9 places · [ ] minimap zoom · B time trial · K garage · L day/night · J rain · V look back · N mute · F full screen";
+const HELP: &str = "W or Enter starts the engine · Enter stops it · W/S gas, brake · A/D steer · Space handbrake\ndrag mouse to look · C camera · V look back · M map · [ ] minimap zoom · 1-9 places · 0 home · G set home\nT manual (Q/E shift) · R back on road · B time trial · K garage · L day/night · J rain · N mute · F full screen · H help";
 /// How long the help stays up at the start, seconds.
 const HELP_SECONDS: f32 = 8.0;
 
@@ -604,7 +635,7 @@ fn dial(commands: &mut Commands, tf: &impl Fn(f32) -> TextFont, shadow: TextShad
 }
 
 #[derive(Component)]
-struct StartPrompt;
+struct InfoButton;
 #[derive(Component)]
 struct MuteButton;
 #[derive(Component)]
@@ -790,6 +821,16 @@ fn grading() -> ColorGrading {
 fn sky_follow(cam: Query<&Transform, (With<Camera3d>, Without<Sky>)>, mut sky: Query<&mut Transform, With<Sky>>) {
     if let (Ok(c), Ok(mut s)) = (cam.single(), sky.single_mut()) {
         s.translation = Vec3::new(c.translation.x, 0.0, c.translation.z);
+    }
+}
+
+/// Click the "i" button to show or hide the help bar.
+fn info_button(inter: Query<&Interaction, (Changed<Interaction>, With<InfoButton>)>, mut ui: ResMut<Ui>) {
+    for i in &inter {
+        if *i == Interaction::Pressed {
+            ui.show_help = !ui.show_help;
+            ui.help_auto = false;
+        }
     }
 }
 
@@ -984,12 +1025,103 @@ struct ChaseCam {
     reach: f32,
     shake: f32,
     time: f32,
+    /// The garage camera's current shot, easing towards the one asked for; None outside the garage.
+    show: Option<garage::Shot>,
+}
+
+/// The garage camera: eases to the shot of the part last changed (plus any drag/keys orbit),
+/// kept inside the room's walls, and framed to the right of the 360 px garage panel.
+#[allow(clippy::too_many_arguments)]
+fn showroom_camera(s: &mut ChaseCam, want: &garage::Shot, orbit: &Orbit, car: &Car, dt: f32, aspect: f32, panel: f32, t: &mut Transform, proj: &mut Projection) {
+    use std::f32::consts::{PI, TAU};
+    let ease = |rate: f32| 1.0 - (-rate * dt).exp();
+    let mut goal = *want;
+    goal.yaw += orbit.yaw;
+    goal.pitch = (goal.pitch + orbit.pitch).clamp(-0.1, 1.3);
+    // Arriving from the road: start where the chase camera was so the view swings round.
+    let cur = s.show.get_or_insert(garage::Shot { yaw: s.yaw + orbit.yaw - car.heading, pitch: 0.25 + orbit.pitch, dist: s.back.max(4.0), fwd: 0.0, side: 0.0, up: 1.0 });
+    let k = ease(4.5);
+    let turn = (goal.yaw - cur.yaw + PI).rem_euclid(TAU) - PI;
+    cur.yaw += turn * k;
+    cur.pitch += (goal.pitch - cur.pitch) * k;
+    cur.dist += (goal.dist - cur.dist) * k;
+    cur.fwd += (goal.fwd - cur.fwd) * k;
+    cur.side += (goal.side - cur.side) * k;
+    cur.up += (goal.up - cur.up) * k;
+    let cur = *cur;
+
+    // Car frame on the ground: forward, right (the garage room's +X and +Z).
+    let fwd = car.forward();
+    let (f3, r3) = (Vec3::new(fwd.x, 0.0, fwd.y), Vec3::new(fwd.perp().x, 0.0, fwd.perp().y));
+    let base = Vec3::new(car.pos.x, car::layer_road_top(), car.pos.y);
+    let target = base + f3 * cur.fwd + r3 * cur.side + Vec3::Y * cur.up;
+    // Direction from the target to the eye, in the car frame (x forward, z right).
+    let yaw = cur.yaw;
+    let (ps, pc) = cur.pitch.sin_cos();
+    let u = Vec3::new(-yaw.cos() * pc, ps, -yaw.sin() * pc);
+    // Stay inside the room (x -9..9, z -6..6, ceiling 4 m) with a little margin.
+    let tl = Vec3::new(cur.fwd, cur.up, cur.side);
+    let mut d = cur.dist;
+    for (p, du, lim) in [(tl.x, u.x, 8.5), (tl.z, u.z, 5.5)] {
+        if du.abs() > 1e-4 {
+            d = d.min(((lim * du.signum()) - p) / du);
+        }
+    }
+    if u.y > 1e-4 {
+        d = d.min((3.6 - tl.y) / u.y);
+    }
+    let d = d.max(1.2);
+    let mut eye = target + f3 * (u.x * d) + r3 * (u.z * d) + Vec3::Y * (u.y * d);
+    eye.y = eye.y.max(0.18);
+    // Look a little to the left of the target so the car sits in the middle of the free screen
+    // to the right of the panel.
+    let fov = 50f32.to_radians();
+    let view = (target - eye).normalize_or_zero();
+    let right = view.cross(Vec3::Y).normalize_or_zero();
+    let shift = panel * (fov * 0.5).tan() * aspect * target.distance(eye);
+    *t = Transform::from_translation(eye).looking_at(target - right * shift, Vec3::Y);
+    if let Projection::Perspective(p) = proj {
+        p.fov = fov;
+    }
 }
 
 /// Drag with the left mouse button to orbit the camera around the car.
 /// The offset eases back to behind the car once you drive on.
-fn orbit_input(time: Res<Time>, buttons: Res<ButtonInput<MouseButton>>, motion: Res<AccumulatedMouseMotion>, cars: Query<&Car>, mut orbit: ResMut<Orbit>) {
-    let dragging = buttons.pressed(MouseButton::Left);
+/// In the garage, picking an option drops the drag offset (the camera swings to that part's shot),
+/// and A/D or the arrow keys spin the view as well.
+#[allow(clippy::too_many_arguments)]
+fn orbit_input(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    garage: Res<garage::Garage>,
+    cars: Query<&Car>,
+    windows: Query<&Window>,
+    mut orbit: ResMut<Orbit>,
+    mut shot_gen: Local<u32>,
+    mut drag_ok: Local<bool>,
+) {
+    if garage.shot_gen != *shot_gen {
+        *shot_gen = garage.shot_gen;
+        *orbit = Orbit::default();
+    }
+    if garage.open {
+        let dt = time.delta_secs().clamp(0.001, 0.05);
+        let left = keys.any_pressed([KeyCode::KeyA, KeyCode::ArrowLeft]) as i32 as f32;
+        let right = keys.any_pressed([KeyCode::KeyD, KeyCode::ArrowRight]) as i32 as f32;
+        let up = keys.any_pressed([KeyCode::KeyW, KeyCode::ArrowUp]) as i32 as f32;
+        let down = keys.any_pressed([KeyCode::KeyS, KeyCode::ArrowDown]) as i32 as f32;
+        orbit.yaw = (orbit.yaw + (left - right) * 1.6 * dt).rem_euclid(std::f32::consts::TAU);
+        orbit.pitch = (orbit.pitch + (up - down) * 0.8 * dt).clamp(-0.25, 1.2);
+    }
+    // A press on the garage panel is a button click, not a drag. The press frame's motion is
+    // the pointer travelling to the button, so it never counts either.
+    if buttons.just_pressed(MouseButton::Left) {
+        let on_panel = garage.open && windows.single().ok().and_then(|w| w.cursor_position()).is_some_and(|c| c.x < garage::PANEL_WIDTH);
+        *drag_ok = !on_panel;
+    }
+    let dragging = buttons.pressed(MouseButton::Left) && *drag_ok && !buttons.just_pressed(MouseButton::Left);
     if dragging {
         let d = motion.delta;
         orbit.yaw -= d.x * 0.006;
@@ -1007,10 +1139,32 @@ fn orbit_input(time: Res<Time>, buttons: Res<ButtonInput<MouseButton>>, motion: 
     }
 }
 
-fn follow_camera(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, ui: Res<Ui>, map: Res<MapRes>, orbit: Res<Orbit>, cars: Query<&Car>, mut cam: Query<(&mut Transform, &mut Projection), With<Camera3d>>, mut s: Local<ChaseCam>) {
+#[allow(clippy::too_many_arguments)]
+fn follow_camera(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    ui: Res<Ui>,
+    map: Res<MapRes>,
+    orbit: Res<Orbit>,
+    garage: Res<garage::Garage>,
+    windows: Query<&Window>,
+    cars: Query<&Car>,
+    mut cam: Query<(&mut Transform, &mut Projection), With<Camera3d>>,
+    mut s: Local<ChaseCam>,
+) {
     let (Ok(car), Ok((mut t, mut proj))) = (cars.single(), cam.single_mut()) else { return };
     let dt = time.delta_secs().clamp(0.001, 0.05);
     let ease = |rate: f32| 1.0 - (-rate * dt).exp();
+    if garage.open {
+        let aspect = windows.single().map(|w| w.width() / w.height().max(1.0)).unwrap_or(1.6);
+        let panel = windows.single().map(|w| garage::PANEL_WIDTH * 0.5 / (w.width() * 0.5).max(1.0)).unwrap_or(0.25);
+        showroom_camera(&mut s, &garage.shot, &orbit, car, dt, aspect, panel, &mut t, &mut proj);
+        return;
+    }
+    if s.show.take().is_some() {
+        // Leaving the garage: pick the chase camera up again from behind the car.
+        s.ready = false;
+    }
     let speed = car.vel.length();
     // Distance behind, height, and the point looked at (ahead, height).
     let (back, height, ahead, look_y) = match ui.camera {
@@ -1085,18 +1239,20 @@ fn follow_camera(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, ui: Res<Ui>, 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hud(
     map: Res<MapRes>,
     ui: Res<Ui>,
+    garage: Res<garage::Garage>,
     cars: Query<&Car>,
     mut speed: Query<&mut Text, (With<Speed>, Without<Gear>, Without<Street>, Without<Area>)>,
     mut gear: Query<&mut Text, (With<Gear>, Without<Speed>, Without<Street>, Without<Area>)>,
     mut street: Query<&mut Text, (With<Street>, Without<Speed>, Without<Gear>, Without<Area>)>,
     mut area: Query<&mut Text, (With<Area>, Without<Speed>, Without<Gear>, Without<Street>)>,
     mut ticks: Query<(&RpmTick, &mut BackgroundColor)>,
-    mut panel: Query<&mut Visibility, (With<StreetPanel>, Without<Help>, Without<StartPrompt>)>,
-    mut help: Query<&mut Visibility, (With<Help>, Without<StartPrompt>)>,
-    mut start_prompt: Query<&mut Visibility, With<StartPrompt>>,
+    mut panel: Query<&mut Visibility, (With<StreetPanel>, Without<Help>, Without<InfoButton>)>,
+    mut help: Query<&mut Visibility, (With<Help>, Without<InfoButton>)>,
+    mut info: Query<&mut Visibility, With<InfoButton>>,
 ) {
     let Ok(car) = cars.single() else { return };
     let kmh = (car.speed().abs() * 3.6).round();
@@ -1145,7 +1301,7 @@ fn hud(
             None => (place, String::new()),
         };
         if let Ok(mut v) = panel.single_mut() {
-            *v = if top.is_empty() { Visibility::Hidden } else { Visibility::Inherited };
+            *v = if top.is_empty() || garage.open { Visibility::Hidden } else { Visibility::Inherited };
         }
         if let Ok(mut t) = street.single_mut() {
             t.0 = top;
@@ -1155,10 +1311,11 @@ fn hud(
         }
     }
     if let Ok(mut v) = help.single_mut() {
-        *v = if ui.show_help { Visibility::Inherited } else { Visibility::Hidden };
+        // The garage hides the help bar and its button so they do not cover the car.
+        *v = if ui.show_help && !garage.open { Visibility::Inherited } else { Visibility::Hidden };
     }
-    if let Ok(mut v) = start_prompt.single_mut() {
-        *v = if !car.engine_on && !ui.show_map { Visibility::Inherited } else { Visibility::Hidden };
+    if let Ok(mut v) = info.single_mut() {
+        v.set_if_neq(if garage.open { Visibility::Hidden } else { Visibility::Inherited });
     }
 }
 
