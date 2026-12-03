@@ -1,4 +1,4 @@
-//! Ground effects: tyre skid marks under a slide or hard braking, and flame pops/bangs out
+//! Ground effects: tyre skid marks under hard braking or the handbrake, and flame pops/bangs out
 //! of the exhaust when the throttle snaps shut at revs.
 
 use crate::car::{layer_road_top, Car};

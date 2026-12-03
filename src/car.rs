@@ -331,10 +331,14 @@ impl Car {
         let roll_t = (fy / MASS * 0.0050).clamp(-0.05, 0.05);
         self.pitch += (pitch_t - self.pitch) * (dt * 6.0).min(1.0);
         self.roll += (roll_t - self.roll) * (dt * 6.0).min(1.0);
-        // Skid intensity for the tyre marks: a slide or wheelspin (self.slip) or hard braking
-        // at speed, which locks the wheels with the stronger brakes.
-        let braking = if c.brake > 0.5 && self.vel.length() > 4.0 { (c.brake - 0.3) * 1.2 } else { 0.0 };
-        self.skid = self.slip.max(braking);
+        // Skid intensity for the tyre marks: only braking leaves marks. Hard braking at speed
+        // locks the wheels; the handbrake drags the rears, more so in a slide. Wheelspin and
+        // slides under power leave none.
+        let moving = self.vel.length() > 4.0;
+        // `brake`, not `c.brake`: in automatic reverse the S key is the throttle.
+        let braking = if brake > 0.5 && moving { (brake - 0.3) * 1.2 } else { 0.0 };
+        let handbrake = if c.handbrake && moving { 0.5 + self.slip } else { 0.0 };
+        self.skid = braking.max(handbrake);
         // Dirt builds slowly with distance, faster off-road, and jumps on each knock.
         let road_mul = if self.on_road { 1.0 } else { 4.0 };
         self.grime = (self.grime + self.vel.length() * dt * 0.0006 * road_mul + self.impact * 0.004).min(1.0);
