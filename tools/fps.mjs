@@ -3,6 +3,7 @@
 import pw from '/Users/marcel/.nvm/versions/node/v22.23.2/lib/node_modules/playwright/index.js';
 const { chromium } = pw;
 import { mkdirSync, rmdirSync, statSync } from 'fs';
+import { launchBg } from '/Users/marcel/code/gti-drive/.pw/bg.mjs';
 
 // One measurement at a time across every checkout: parallel Chrome runs share the GPU and skew fps.
 const LOCK = '/tmp/gti-fps.lock';
@@ -20,7 +21,7 @@ process.on('SIGINT', () => process.exit(130));
 // the headed window (no compositing): fine for A/B, but certify the >= 50 fps target headed. Not chrome-headless-shell,
 // which is CPU-capped near 28 fps.
 const headless = !!process.env.HEADLESS;
-const browser = await chromium.launch({ headless, channel: headless ? 'chromium' : undefined, args: ['--use-gl=angle', '--use-angle=' + (process.env.ANGLE || 'metal'), '--ignore-gpu-blocklist', '--enable-gpu'] });
+const browser = await launchBg(pw, { headless, channel: headless ? 'chromium' : undefined, args: ['--mute-audio', '--use-gl=angle', '--use-angle=' + (process.env.ANGLE || 'metal'), '--ignore-gpu-blocklist', '--enable-gpu'] });
 // The real retina window is 1280x800 at DPR 2 (2560x1600 pixels). Headless at DPR 2 makes Bevy's UI
 // scale wrong (HUD ~4x), so headless uses a 2560x1600 viewport at DPR 1: same pixel count to fill.
 const page = await browser.newPage(headless ? { viewport: { width: 2560, height: 1600 }, deviceScaleFactor: 1 } : { viewport: { width: 1280, height: 800 } });

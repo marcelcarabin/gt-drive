@@ -604,6 +604,8 @@ fn doorway(map: &Map, bl: &Building) -> Option<(Vec2, Vec2, bool)> {
     let mut dice = Dice { seed: hash(bl.id ^ 0xB1D), n: 0 };
     let c = centroid(&bl.ring);
     match use_of(bl) {
+        // Old village houses have their door on the yard side and no path to the street.
+        Use::House if crate::world::old_kind(map, bl).is_some() => None,
         Use::House => {
             let two = bl.height >= 4.8;
             dice.f();

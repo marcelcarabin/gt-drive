@@ -290,7 +290,11 @@ enum Layer {
     /// Window frames, doors, boards, rails and other thin trim.
     Trim,
     Glass,
+    /// Windows from the window atlas.
+    Window,
     Roof,
+    /// Old beaver-tail tiles, weathered and mossy.
+    RoofOld,
     /// Leaves.
     Tree,
     /// Trunks.
@@ -311,7 +315,7 @@ impl Layer {
     }
 
     fn casts_shadow(self) -> bool {
-        matches!(self, Layer::Wall | Layer::Facade | Layer::Brick | Layer::Boards | Layer::Roof | Layer::Tree | Layer::Wood)
+        matches!(self, Layer::Wall | Layer::Facade | Layer::Brick | Layer::Boards | Layer::Roof | Layer::RoofOld | Layer::Tree | Layer::Wood)
     }
 }
 
@@ -1236,6 +1240,12 @@ const RENDER: [(u8, u8, u8); 16] = [
 /// Roof tiles: terracotta, brown and dark grey.
 const TILES: [(u8, u8, u8); 10] =
     [(150, 84, 62), (136, 74, 56), (158, 96, 72), (110, 74, 60), (92, 64, 54), (84, 84, 90), (66, 68, 76), (120, 64, 52), (104, 104, 106), (78, 54, 44)];
+/// Old village houses: limewash in ochre, yellow, green, blue, pink, white and grey.
+const OLD_RENDER: [(u8, u8, u8); 9] =
+    [(226, 196, 120), (236, 214, 150), (190, 208, 170), (182, 200, 214), (222, 180, 160), (240, 238, 230), (200, 198, 192), (232, 224, 206), (214, 190, 140)];
+const OLD_TILES: [(u8, u8, u8); 4] = [(126, 78, 60), (104, 70, 58), (140, 86, 64), (116, 90, 78)];
+/// Upper floors in another colour: anthracite, terracotta, sand, light grey.
+const ACCENT: [(u8, u8, u8); 4] = [(84, 88, 94), (196, 120, 84), (214, 196, 160), (176, 172, 166)];
 const SHUTTERS: [(u8, u8, u8); 5] = [(104, 72, 48), (70, 96, 76), (234, 232, 226), (74, 80, 90), (128, 54, 46)];
 const DOORS: [(u8, u8, u8); 6] = [(106, 68, 44), (72, 50, 38), (230, 228, 222), (62, 68, 76), (134, 86, 50), (112, 40, 34)];
 
@@ -1360,7 +1370,7 @@ fn roof_face(b: &mut Builder, q: [Vec3; 4], col: [f32; 4]) {
     let uv = q.map(|p| {
         let r = p - q[0];
         let u = r.dot(along);
-        [u / 2.4, -(r - along * u).length() / 2.4]
+        [u / ROOF_U, -(r - along * u).length() / ROOF_V]
     });
     let i: [u32; 4] = std::array::from_fn(|j| b.v(q[j], n, col, uv[j]));
     b.idx.extend_from_slice(&[i[0], i[2], i[1]]);
@@ -1421,6 +1431,8 @@ struct RoofStyle {
     max_rise: f32,
     overhang: f32,
     gable: bool,
+    /// Roof for tiles, Boards for ribbed sheet (sheds, halls).
+    layer: Layer,
 }
 
 /// What a pitched roof covered: enough to stand chimneys and panels on it.
@@ -1446,7 +1458,7 @@ impl RoofShape {
 /// boards, gutters and ridge caps.
 fn rect_roof(tiles: &mut Tiles, frame: Frame, h: f32, s: &RoofStyle) -> RoofShape {
     // A gable end needs a whole wall under it; on notched outlines the roof is hipped.
-    let s = &RoofStyle { gable: s.gable && frame.fill > 0.93, ..*s };
+    let s = &RoofStyle { gable: s.gable && frame.fill > 0.9, ..*s };
     let (a, b) = (frame.half.x + s.overhang, frame.half.y + s.overhang);
     let rise = (b * s.pitch).clamp(0.5, s.max_rise);
     let (mid, u, v) = (frame.mid, frame.u, frame.u.perp());
@@ -1455,7 +1467,7 @@ fn rect_roof(tiles: &mut Tiles, frame: Frame, h: f32, s: &RoofStyle) -> RoofShap
     let at = |x: f32, z: f32, y: f32| v3(mid + u * x + v * z, y);
     let (r0, r1) = (at(-ridge, 0.0, top), at(ridge, 0.0, top));
     let c = [at(-a, -b, e), at(a, -b, e), at(a, b, e), at(-a, b, e)];
-    let roof = tiles.at(mid, Layer::Roof);
+    let roof = tiles.at(mid, s.layer);
     roof_face(roof, [c[0], c[1], r1, r0], s.tiles);
     roof_face(roof, [c[2], c[3], r0, r1], s.tiles);
     if !s.gable {
@@ -1477,9 +1489,13 @@ fn rect_roof(tiles: &mut Tiles, frame: Frame, h: f32, s: &RoofStyle) -> RoofShap
             let inner = rise * (1.0 - frame.half.y / b);
             let q = [at(wx, -frame.half.y, h), at(wx, frame.half.y, h), at(wx, 0.0, top - 0.08)];
             let (l, r) = (at(wx, -frame.half.y, h + inner - 0.06), at(wx, frame.half.y, h + inner - 0.06));
-            face3(wall, [q[0], q[1], r], s.wall, [[0.0, 0.0], [frame.half.y, 0.0], [frame.half.y, inner / 3.0]], v3(u * x, 0.0));
-            face3(wall, [q[0], r, l], s.wall, [[0.0, 0.0], [frame.half.y, inner / 3.0], [0.0, inner / 3.0]], v3(u * x, 0.0));
-            face3(wall, [l, r, q[2]], s.wall, [[0.0, 0.0], [frame.half.y, 0.0], [frame.half.y / 2.0, rise / 3.0]], v3(u * x, 0.0));
+            // Plaster at the same scale as the wall below, running on upward.
+            let uv = |z: f32, y: f32| [(z + frame.half.y) / PLASTER_M, -y / PLASTER_M];
+            let (hy, top_y) = (frame.half.y, top - 0.08);
+            let (inn, side) = (h + inner - 0.06, -hy);
+            face3(wall, [q[0], q[1], r], s.wall, [uv(side, h), uv(hy, h), uv(hy, inn)], v3(u * x, 0.0));
+            face3(wall, [q[0], r, l], s.wall, [uv(side, h), uv(hy, inn), uv(side, inn)], v3(u * x, 0.0));
+            face3(wall, [l, r, q[2]], shade(s.wall, 0.9), [uv(side, inn), uv(hy, inn), uv(0.0, top_y)], v3(u * x, 0.0));
         }
         let trim = tiles.at(mid, Layer::Trim);
         for x in [-a, a] {
@@ -1516,14 +1532,14 @@ fn rim_roof(tiles: &mut Tiles, ring: &[Vec2], h: f32, s: &RoofStyle) -> bool {
     let (Some(inner), Some(outer)) = (offset_ring(ring, inset), offset_ring(ring, -s.overhang)) else { return false };
     let top = h + ((inset + s.overhang) * s.pitch).min(s.max_rise);
     let c = centroid(ring);
-    let roof = tiles.at(c, Layer::Roof);
+    let roof = tiles.at(c, s.layer);
     for i in 0..n {
         let j = (i + 1) % n;
         roof_face(roof, [v3(outer[i], h - 0.05), v3(outer[j], h - 0.05), v3(inner[j], top), v3(inner[i], top)], s.tiles);
         beam(roof, v3(outer[i], h - 0.02), v3(inner[i], top + 0.03), 0.07, shade(s.tiles, 0.72));
         beam(roof, v3(inner[i], top + 0.03), v3(inner[j], top + 0.03), 0.08, shade(s.tiles, 0.72));
     }
-    roof.flat_uv(&inner, top, shade(s.tiles, 0.93), |p| [p.x / 2.4, p.y / 2.4]);
+    roof.flat_uv(&inner, top, shade(s.tiles, 0.93), |p| [p.x / ROOF_U, p.y / ROOF_V]);
     let trim = tiles.at(c, Layer::Trim);
     let turn = signed_area(ring).signum();
     for i in 0..n {
@@ -1565,14 +1581,45 @@ fn walls_of(ring: &[Vec2], skin: f32) -> Vec<Wall> {
         .collect()
 }
 
-/// Plain render from the ground to `h`.
-fn raise_walls(tiles: &mut Tiles, c: Vec2, walls: &[Wall], y: (f32, f32), col: [f32; 4], layer: Layer) {
+/// Plain render from `y.0` to `y.1`. Rendered walls are darkened at the foot (splashed dirt)
+/// and, when `eave` says the roof is above, under the eaves: baked shade, as no light is
+/// occluded on the web.
+fn raise_walls(tiles: &mut Tiles, c: Vec2, walls: &[Wall], y: (f32, f32), col: [f32; 4], layer: Layer, eave: bool) {
+    // The plaster runs on round the corners from a place of its own on each house.
+    let mut u0 = hf(hash((c.x.to_bits() as u64) << 32 | c.y.to_bits() as u64)) * PLASTER_M;
     for w in walls {
         // Light falls a little differently on each wall.
         let k = 0.9 + 0.1 * w.out.dot(Vec2::new(-0.74, 0.67)).max(0.0);
-        w.panel(tiles.at(c, layer), (0.0, w.len), y, 0.0, shade(col, k));
+        let b = tiles.at(c, layer);
+        if layer != Layer::Wall {
+            w.panel(b, (0.0, w.len), y, 0.0, shade(col, k));
+            continue;
+        }
+        let col = shade(col, k);
+        let dirt = |f: f32| [col[0] * f, col[1] * f * 0.97, col[2] * f * 0.9, col[3]];
+        let mut rows = vec![(y.0, if y.0 < 0.01 { dirt(0.8) } else { col })];
+        if y.0 < 0.01 && y.1 > 1.4 {
+            rows.push((0.7, col));
+        }
+        if eave && y.1 - y.0 > 1.4 {
+            rows.push((y.1 - 0.75, col));
+            rows.push((y.1, shade(col, 0.72)));
+        } else {
+            rows.push((y.1, col));
+        }
+        let n = v3(w.out, 0.0);
+        let uv = |t: f32, h: f32| [(u0 + t) / PLASTER_M, -h / PLASTER_M];
+        for r in rows.windows(2) {
+            let ((y0, c0), (y1, c1)) = (r[0], r[1]);
+            let i = [b.v(w.at(0.0, y0, 0.0), n, c0, uv(0.0, y0)), b.v(w.at(w.len, y0, 0.0), n, c0, uv(w.len, y0)), b.v(w.at(w.len, y1, 0.0), n, c1, uv(w.len, y1)), b.v(w.at(0.0, y1, 0.0), n, c1, uv(0.0, y1))];
+            b.idx.extend_from_slice(&[i[0], i[2], i[1], i[0], i[3], i[2]]);
+        }
+        u0 += w.len;
     }
 }
+
+/// The size of one repeat of the plaster texture, metres.
+const PLASTER_M: f32 = 4.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shutters {
@@ -1588,58 +1635,72 @@ struct Joinery {
     frame: [f32; 4],
     shutter: [f32; 4],
     shutters: Shutters,
+    /// The window atlas column for the frame colour (WIN_FRAMES).
+    col: u32,
+    /// Old village windows: wooden, with a transom, in a white stucco surround.
+    old: bool,
 }
 
-/// One window: surround, glass with its glazing bars, sill, curtains and shutters.
+/// One window, drawn as one picture from the window atlas (frame, glass, reveal shadow,
+/// curtain, roller box are painted in), with a sill and, if it has them, shutters folded back.
 fn window(tiles: &mut Tiles, c: Vec2, w: &Wall, t: f32, y: f32, size: Vec2, j: &Joinery, dice: &mut Dice) {
     let (hw, top) = (size.x / 2.0, y + size.y);
-    let glass = shade(srgb(70, 88, 108), 0.75 + 0.5 * dice.f());
-    w.panel(tiles.at(c, Layer::Glass), (t - hw, t + hw), (y, top), 0.045, glass);
-    let trim = tiles.at(c, Layer::Trim);
-    // The surround shows round the edges of the glass in front of it.
-    w.panel(trim, (t - hw - 0.09, t + hw + 0.09), (y - 0.05, top + 0.09), 0.025, j.frame);
-    w.panel(trim, (t - 0.03, t + 0.03), (y, top), 0.06, j.frame);
-    if size.y > 1.0 {
-        w.panel(trim, (t - hw, t + hw), (y + size.y * 0.68, y + size.y * 0.68 + 0.05), 0.062, j.frame);
+    let french = size.y > 1.8;
+    let row = if j.old {
+        WIN_OLD
+    } else if french {
+        WIN_FRENCH
+    } else if j.shutters == Shutters::Roller {
+        WIN_ROLLER
+    } else {
+        WIN_PLAIN
+    };
+    // Net curtains in about a third; the French-door row has none (its last cell is the louvre).
+    let col = j.col + if !french && dice.chance(0.35) { 4 } else { 0 };
+    let (side, below, above) = match row {
+        WIN_OLD => (0.17, 0.1, 0.3),
+        WIN_ROLLER => (0.07, 0.04, 0.27),
+        _ => (0.07, 0.04, 0.07),
+    };
+    let tone = 0.9 + 0.1 * dice.f();
+    let span = (t - hw - side, t + hw + side);
+    atlas_quad(tiles.at(c, Layer::Window), w, span, (y - below, top + above), 0.012, row, col, [tone, tone, tone, 1.0]);
+    if !french {
+        w.ledge(tiles.at(c, Layer::Trim), (span.0 - 0.05, span.1 + 0.05), (y - below - 0.07, y - below), 0.14, if j.old { srgb(214, 208, 196) } else { srgb(178, 174, 166) });
     }
-    if dice.chance(0.35) {
-        let curtain = [srgb(214, 208, 196), srgb(190, 176, 150), srgb(170, 180, 186), srgb(228, 226, 220)][dice.index(4)];
-        let cw = hw * dice.range(0.3, 0.6);
-        w.panel(trim, (t - hw + 0.02, t - hw + cw), (y + 0.04, top - 0.02), 0.052, curtain);
-        w.panel(trim, (t + hw - cw, t + hw - 0.02), (y + 0.04, top - 0.02), 0.052, curtain);
-    }
-    // Sill.
-    w.ledge(trim, (t - hw - 0.15, t + hw + 0.15), (y - 0.12, y - 0.05), 0.15, srgb(178, 174, 166));
-    match j.shutters {
-        Shutters::None => {}
-        Shutters::Hinged => {
-            for side in [-1.0f32, 1.0] {
-                let (a, b) = (t + side * (hw + 0.11), t + side * (hw + 0.11 + hw * 0.92));
-                let (a, b) = (a.min(b), a.max(b));
-                if a < 0.1 || b > w.len - 0.1 {
-                    continue;
-                }
-                w.panel(trim, (a, b), (y - 0.02, top + 0.02), 0.075, j.shutter);
-                let mut s = y + 0.14;
-                while s < top - 0.08 {
-                    w.panel(trim, (a + 0.07, b - 0.07), (s, s + 0.05), 0.082, shade(j.shutter, 0.68));
-                    s += 0.32;
-                }
+    if j.shutters == Shutters::Hinged && !french {
+        for side_k in [-1.0f32, 1.0] {
+            let (a, b) = (t + side_k * (hw + side + 0.02), t + side_k * (hw + side + 0.02 + hw * 0.95));
+            let (a, b) = (a.min(b), a.max(b));
+            if a < 0.1 || b > w.len - 0.1 {
+                continue;
             }
-        }
-        Shutters::Roller => {
-            w.slab(trim, (t - hw - 0.09, t + hw + 0.09), (top + 0.07, top + 0.27), (0.0, 0.15), j.shutter);
-            let drop = if dice.chance(0.5) { size.y * dice.range(0.12, 0.7) } else { 0.0 };
-            let mut s = top - drop;
-            if drop > 0.0 {
-                w.panel(trim, (t - hw, t + hw), (s, top), 0.068, j.shutter);
-            }
-            while s < top - 0.05 {
-                w.panel(trim, (t - hw, t + hw), (s, s + 0.025), 0.072, shade(j.shutter, 0.7));
-                s += 0.22;
-            }
+            atlas_quad(tiles.at(c, Layer::Window), w, (a, b), (y - 0.02, top + 0.02), 0.03, WIN_FRENCH, WIN_LOUVRE, j.shutter);
         }
     }
+}
+
+/// Window atlas rows.
+const WIN_PLAIN: u32 = 0;
+const WIN_ROLLER: u32 = 1;
+const WIN_OLD: u32 = 2;
+const WIN_FRENCH: u32 = 3;
+/// The louvred shutter: grey, tinted by its vertex colour. In the French-door row.
+const WIN_LOUVRE: u32 = 7;
+const WIN_CELL: u32 = 128;
+const WIN_GUTTER: u32 = 6;
+/// Frame colours, one atlas column each (and again with net curtains, four columns on).
+const WIN_FRAMES: [[f32; 3]; 4] = [[238.0, 236.0, 230.0], [156.0, 102.0, 58.0], [70.0, 74.0, 82.0], [84.0, 100.0, 74.0]];
+
+/// One cell of the window atlas on a wall: `t` along, `y` up, `depth` proud of it.
+fn atlas_quad(b: &mut Builder, w: &Wall, t: (f32, f32), y: (f32, f32), depth: f32, row: u32, col: u32, tint: [f32; 4]) {
+    let (aw, ah) = ((WIN_CELL * 8) as f32, (WIN_CELL * 4) as f32);
+    let u0 = (col * WIN_CELL + WIN_GUTTER) as f32 / aw;
+    let u1 = ((col + 1) * WIN_CELL - WIN_GUTTER) as f32 / aw;
+    let v0 = (row * WIN_CELL + WIN_GUTTER) as f32 / ah;
+    let v1 = ((row + 1) * WIN_CELL - WIN_GUTTER) as f32 / ah;
+    let q = [w.at(t.0, y.0, depth), w.at(t.1, y.0, depth), w.at(t.1, y.1, depth), w.at(t.0, y.1, depth)];
+    b.quad(q[0], q[1], q[2], q[3], v3(w.out, 0.0), tint, [[u0, v1], [u1, v1], [u1, v0], [u0, v0]]);
 }
 
 /// A front door: surround, panelled leaf with a light and a handle, and a step.
@@ -1679,7 +1740,7 @@ fn porch(tiles: &mut Tiles, c: Vec2, w: &Wall, t: (f32, f32), depth: f32, s: &Ro
         w.slab(wall, (x - 0.08, x + 0.08), (0.28, 2.58), (depth - 0.2, depth - 0.04), s.trim);
     }
     w.slab(wall, t, (2.56, 2.74), (depth - 0.22, depth - 0.02), s.trim);
-    let roof = tiles.at(c, Layer::Roof);
+    let roof = tiles.at(c, s.layer);
     let q = [w.at(t.0 - 0.25, 2.74, depth + 0.3), w.at(t.1 + 0.25, 2.74, depth + 0.3), w.at(t.1 + 0.25, 3.05, 0.02), w.at(t.0 - 0.25, 3.05, 0.02)];
     roof_face(roof, q, s.tiles);
     let trim = tiles.at(c, Layer::Trim);
@@ -1789,7 +1850,7 @@ fn city_building(tiles: &mut Tiles, bl: &Building, seed: u64) {
     let walls = walls_of(ring, dice.f() * 0.04);
     let colour = if industrial { [srgb(188, 188, 182), srgb(166, 174, 180), srgb(196, 188, 170)][dice.index(3)] } else { pick(&RENDER, dice.seed >> 8) };
     let windows = !industrial && bl.kind != BuildingKind::Shed && footprint >= 30.0 && h >= 2.8;
-    raise_walls(tiles, c, &walls, (0.0, h), colour, if industrial { Layer::Boards } else if windows { Layer::Facade } else { Layer::Wall });
+    raise_walls(tiles, c, &walls, (0.0, h), colour, if industrial { Layer::Boards } else if windows { Layer::Facade } else { Layer::Wall }, true);
     let f = frame_of(ring);
     if h < 9.0 && f.fill > 0.82 && ring.len() <= 10 && f.half.x < 20.0 && !industrial {
         // A plain hipped roof: four faces, no ridge caps, fascias or gutters.
@@ -1833,6 +1894,10 @@ fn front_wall(map: &Map, walls: &[Wall], mid: Vec2) -> Option<usize> {
 }
 
 fn house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &mut Vec<Doorway>) {
+    if let Some((kind, street)) = old_kind(map, bl) {
+        old_house(tiles, map, bl, dice, kind, street);
+        return;
+    }
     let ring = &bl.ring;
     let c = centroid(ring);
     // OSM often has outlines on top of each other: a few centimetres keep them apart.
@@ -1844,12 +1909,12 @@ fn house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &m
     let walls = walls_of(ring, skin);
     let colour = pick(&RENDER, dice.seed >> 8);
     // Some two-storey houses have the upper floor in another shade.
-    let upper = if two && dice.chance(0.22) { pick(&RENDER, dice.seed >> 20) } else { colour };
+    let upper = if two && dice.chance(0.22) { pick(&ACCENT, dice.seed >> 20) } else { colour };
     if two && upper != colour {
-        raise_walls(tiles, c, &walls, (0.0, storey + 0.12), colour, Layer::Wall);
-        raise_walls(tiles, c, &walls, (storey + 0.12, h), upper, Layer::Wall);
+        raise_walls(tiles, c, &walls, (0.0, storey + 0.12), colour, Layer::Wall, false);
+        raise_walls(tiles, c, &walls, (storey + 0.12, h), upper, Layer::Wall, true);
     } else {
-        raise_walls(tiles, c, &walls, (0.0, h), colour, Layer::Wall);
+        raise_walls(tiles, c, &walls, (0.0, h), colour, Layer::Wall, true);
     }
     let white = srgb(236, 234, 228);
     let brown = srgb(112, 78, 54);
@@ -1868,13 +1933,15 @@ fn house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &m
         Shutters::Hinged => pick(&SHUTTERS, dice.seed >> 30),
         _ => [white, brown, anthracite, srgb(206, 200, 186)][dice.index(4)],
     };
-    let joinery = Joinery { frame, shutter, shutters };
+    let joinery = Joinery { frame, shutter, shutters, col: if frame == white { 0 } else if frame == brown { 1 } else { 2 }, old: false };
     // A plinth, and on some houses a band between the floors.
     let plinth = [srgb(128, 120, 108), srgb(150, 140, 124), srgb(110, 84, 68), srgb(96, 96, 98)][dice.index(4)];
     let banded = two && dice.chance(0.4);
     for w in &walls {
         let trim = tiles.at(c, Layer::Wall);
-        w.panel(trim, (-0.02, w.len + 0.02), (0.0, 0.42), 0.025, plinth);
+        // Proud of the render with a lit top, so its edge throws a line.
+        w.panel(trim, (-0.06, w.len + 0.06), (0.0, 0.42), 0.06, plinth);
+        trim.quad(w.at(-0.06, 0.42, 0.0), w.at(w.len + 0.06, 0.42, 0.0), w.at(w.len + 0.06, 0.42, 0.06), w.at(-0.06, 0.42, 0.06), Vec3::Y, shade(plinth, 1.15), [[0.0; 2]; 4]);
         if banded {
             w.slab(trim, (-0.04, w.len + 0.04), (storey + 0.06, storey + 0.2), (0.0, 0.07), shade(white, 0.95));
         }
@@ -1886,8 +1953,8 @@ fn house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &m
         if len < 4.4 { len / 2.0 } else { len * dice.range(0.3, 0.7) }
     });
     let trim_colour = if frame == white && dice.chance(0.6) { white } else { [brown, white, srgb(150, 106, 70)][dice.index(3)] };
-    let pitch = dice.range(0.55, 0.78);
-    let roof = RoofStyle { tiles: pick(&TILES, dice.seed >> 40), trim: trim_colour, wall: upper, pitch, max_rise: 3.8, overhang: dice.range(0.4, 0.65), gable: dice.chance(0.32) };
+    let pitch = dice.range(0.45, 0.62);
+    let roof = RoofStyle { tiles: pick(&TILES, dice.seed >> 40), trim: trim_colour, wall: upper, pitch, max_rise: 3.8, overhang: dice.range(0.55, 0.85), gable: dice.chance(0.18), layer: Layer::Roof };
 
     // A porch over the door, or a balcony above it.
     let mut porch_span = None;
@@ -1987,6 +2054,162 @@ fn house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &m
     }
 }
 
+/// How an old village house stands to its street.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum OldKind {
+    /// Long and narrow, one gable end on the street (the Banat village house).
+    Gable,
+    /// Its long side along the street.
+    Eave,
+}
+
+/// Is this house one of the old village kind, and which way does it stand? `Vec2` points from
+/// it to its street. One storey, a plain rectangle, close to the road.
+pub(crate) fn old_kind(map: &Map, bl: &Building) -> Option<(OldKind, Vec2)> {
+    if bl.height >= 4.8 || bl.ring.len() > 8 {
+        return None;
+    }
+    let f = frame_of(&bl.ring);
+    if f.fill < 0.9 {
+        return None;
+    }
+    let (len, wid) = (f.half.x * 2.0, f.half.y * 2.0);
+    let (near, _, _) = map.nearest_road(f.mid, 30.0)?;
+    let to = near - f.mid;
+    let street = to.normalize_or_zero();
+    let lined = f.u.dot(street).abs();
+    let luck = hf(hash(bl.id ^ 0x01D));
+    if lined > 0.75 && len / wid >= 1.4 && (4.5..=10.0).contains(&wid) && to.length() - f.half.x < 13.0 && luck < 0.85 {
+        Some((OldKind::Gable, street))
+    } else if lined < 0.3 && len < 18.0 && (5.0..=10.0).contains(&wid) && to.length() - f.half.y < 8.0 && luck < 0.4 {
+        Some((OldKind::Eave, street))
+    } else {
+        None
+    }
+}
+
+/// An old Banat village house: one storey on a high plinth, limewashed, a steep gabled roof of
+/// beaver-tail tiles with a cornice under each gable, wooden windows in white stucco surrounds
+/// looking at the street, and the door under a long porch on the yard side. No path or gate:
+/// the yard is entered beside the house.
+fn old_house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, kind: OldKind, street: Vec2) {
+    let ring = &bl.ring;
+    let c = centroid(ring);
+    let f = frame_of(ring);
+    let skin = dice.f() * 0.04;
+    let h = dice.range(3.5, 4.0) + skin * 2.0;
+    let walls = walls_of(ring, skin);
+    let colour = pick(&OLD_RENDER, dice.seed >> 8);
+    let white = srgb(242, 238, 228);
+    raise_walls(tiles, c, &walls, (0.0, h), colour, Layer::Wall, true);
+    let plinth_h = dice.range(0.6, 0.9);
+    let plinth = [srgb(110, 100, 90), srgb(120, 70, 58), srgb(150, 144, 134), srgb(96, 92, 90)][dice.index(4)];
+    let (frame, col) = [(srgb(156, 102, 58), 1), (srgb(84, 100, 74), 3), (srgb(238, 236, 230), 0), (srgb(110, 72, 46), 1)][dice.index(4)];
+    let joinery = Joinery { frame, shutter: frame, shutters: Shutters::None, col, old: true };
+    let roof = RoofStyle {
+        tiles: pick(&OLD_TILES, dice.seed >> 40),
+        trim: white,
+        wall: colour,
+        pitch: dice.range(0.84, 1.0),
+        max_rise: 4.6,
+        overhang: dice.range(0.25, 0.35),
+        gable: true,
+        layer: Layer::RoofOld,
+    };
+    // Which wall is which: the street front, the yard side (with room for the porch), the rest.
+    let front = (0..walls.len()).max_by(|&a, &b| walls[a].out.dot(street).total_cmp(&walls[b].out.dot(street)));
+    let long = |i: usize| walls[i].out.dot(f.u).abs() < 0.3;
+    let yard = match kind {
+        OldKind::Gable => {
+            let sides: Vec<usize> = (0..walls.len()).filter(|&i| long(i) && walls[i].len > 4.0).collect();
+            let roomy: Vec<usize> = sides.iter().copied().filter(|&i| room_before(map, bl, &walls[i], (0.8, walls[i].len - 0.8), 1.9)).collect();
+            if roomy.is_empty() { sides.first().copied() } else { Some(roomy[dice.index(roomy.len())]) }
+        }
+        OldKind::Eave => (0..walls.len()).filter(|&i| long(i)).min_by(|&a, &b| walls[a].out.dot(street).total_cmp(&walls[b].out.dot(street))),
+    };
+    // The door: on the yard side, a few metres in from the street end of a gable house.
+    let door_t = yard.map(|i| {
+        let w = &walls[i];
+        let len = w.len;
+        match kind {
+            OldKind::Gable => {
+                let end = (f.mid + f.u * f.half.x * f.u.dot(street).signum() - w.a).dot(w.along);
+                (if end < len / 2.0 { end + 3.2 } else { end - 3.2 }).clamp(0.9, len - 0.9)
+            }
+            OldKind::Eave => len * dice.range(0.35, 0.65),
+        }
+    });
+    for (i, w) in walls.iter().enumerate() {
+        let trim = tiles.at(c, Layer::Wall);
+        // The plinth stops at the door.
+        let gap = if Some(i) == yard { door_t.map(|t| (t - 0.7, t + 0.7)) } else { None };
+        let spans: Vec<(f32, f32)> = match gap {
+            Some((a, b)) => vec![(-0.06, a), (b, w.len + 0.06)],
+            None => vec![(-0.06, w.len + 0.06)],
+        };
+        for (a, b) in spans {
+            w.panel(trim, (a, b), (0.0, plinth_h), 0.06, plinth);
+            trim.quad(w.at(a, plinth_h, 0.0), w.at(b, plinth_h, 0.0), w.at(b, plinth_h, 0.06), w.at(a, plinth_h, 0.06), Vec3::Y, shade(plinth, 1.15), [[0.0; 2]; 4]);
+        }
+        let gable_end = w.out.dot(f.u).abs() > 0.9;
+        let sill = plinth_h + 0.45;
+        let size = Vec2::new(0.95, 1.55f32.min(h - sill - 0.45));
+        let n = if Some(i) == front {
+            if kind == OldKind::Gable { if w.len > 9.0 { 3 } else { 2 } } else { ((w.len - 1.0) / 3.2).floor().max(1.0) as i32 }
+        } else if Some(i) == yard {
+            ((w.len - 1.0) / 3.4).floor().max(1.0) as i32
+        } else if gable_end {
+            dice.chance(0.6) as i32
+        } else {
+            // The side on the neighbour's line: blind, or a small high window.
+            0
+        };
+        for k in 0..n {
+            let t = w.len * (k as f32 + 0.5) / n as f32;
+            if Some(i) == yard && door_t.is_some_and(|d| (d - t).abs() < 1.5) {
+                continue;
+            }
+            window(tiles, c, w, t, sill, size, &joinery, dice);
+        }
+        if gable_end {
+            // A cornice under the gable, and on the street end pilasters at the corners.
+            let trim = tiles.at(c, Layer::Wall);
+            w.slab(trim, (-0.1, w.len + 0.1), (h - 0.12, h + 0.06), (0.0, 0.13), white);
+            if Some(i) == front {
+                for (a, b) in [(0.0, 0.38), (w.len - 0.38, w.len)] {
+                    w.panel(trim, (a, b), (plinth_h, h - 0.12), 0.035, shade(white, 0.97));
+                }
+            }
+        }
+    }
+    let u = f.u;
+    let shape = rect_roof(tiles, f, h, &roof);
+    // Two little louvred vents high in each gable.
+    let rise = shape.top - h;
+    if rise > 1.8 {
+        for w in walls.iter().filter(|w| w.out.dot(u).abs() > 0.9) {
+            for dt in [-0.45, 0.45] {
+                let t = w.len / 2.0 + dt;
+                atlas_quad(tiles.at(c, Layer::Window), w, (t - 0.16, t + 0.16), (h + rise * 0.3, h + rise * 0.3 + 0.5), 0.02, WIN_FRENCH, WIN_LOUVRE, srgb(120, 92, 66));
+            }
+        }
+    }
+    let x = dice.range(-0.3, 0.3) * shape.ridge;
+    chimney(tiles, &shape, x, dice.range(0.1, 0.3) * shape.b, true);
+    if let (Some(i), Some(t)) = (yard, door_t) {
+        let w = &walls[i];
+        door(tiles, c, w, t, white, pick(&DOORS, dice.seed >> 50), dice);
+        // The porch (târnaț) runs along the yard side.
+        let span = match kind {
+            OldKind::Gable => ((t - 4.5).max(0.4), (t + 4.5).min(w.len - 0.4)),
+            OldKind::Eave => ((t - 2.5).max(0.4), (t + 2.5).min(w.len - 0.4)),
+        };
+        if span.1 - span.0 > 2.5 && room_before(map, bl, w, span, 1.9) {
+            porch(tiles, c, w, span, 1.9, &roof);
+        }
+    }
+}
+
 fn footprint_of(bl: &Building) -> f32 {
     signed_area(&bl.ring).abs()
 }
@@ -2003,7 +2226,7 @@ fn outbuilding(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doo
         2 => (Layer::Boards, srgb(150, 146, 138)),
         _ => (Layer::Wall, pick(&RENDER, dice.seed >> 12)),
     };
-    raise_walls(tiles, c, &walls, (0.0, h), colour, layer);
+    raise_walls(tiles, c, &walls, (0.0, h), colour, layer, true);
     // The garage door looks at the street when the street is close.
     let road = map.nearest_road(c, 26.0);
     if let Some(i) = front_wall(map, &walls, c) {
@@ -2027,7 +2250,7 @@ fn outbuilding(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doo
             let paint = pick(&DOORS, dice.seed >> 22);
             w.panel(trim, (t - 0.48, t + 0.48), (0.0, 2.05f32.min(h - 0.15)), 0.04, paint);
             if w.len > 4.2 {
-                let joinery = Joinery { frame: srgb(190, 186, 176), shutter: paint, shutters: Shutters::None };
+                let joinery = Joinery { frame: srgb(190, 186, 176), shutter: paint, shutters: Shutters::None, col: 0, old: false };
                 let t2 = if t > w.len / 2.0 { t - 1.6 } else { t + 1.6 };
                 window(tiles, c, w, t2, 1.15, Vec2::new(0.8, 0.7), &joinery, dice);
             }
@@ -2035,7 +2258,7 @@ fn outbuilding(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doo
     }
     let tin = [srgb(128, 120, 112), srgb(150, 92, 66), srgb(164, 80, 54), srgb(104, 108, 112), srgb(114, 72, 56)][dice.index(5)];
     let f = frame_of(ring);
-    let style = RoofStyle { tiles: tin, trim: srgb(120, 100, 82), wall: colour, pitch: dice.range(0.25, 0.5), max_rise: 1.6, overhang: 0.25, gable: dice.chance(0.75) };
+    let style = RoofStyle { tiles: tin, trim: srgb(120, 100, 82), wall: colour, pitch: dice.range(0.25, 0.5), max_rise: 1.6, overhang: 0.25, gable: dice.chance(0.75), layer: if tin == srgb(150, 92, 66) || tin == srgb(114, 72, 56) { Layer::Roof } else { Layer::Boards } };
     if f.fill > 0.82 && ring.len() <= 8 {
         rect_roof(tiles, f, h, &style);
     } else if !rim_roof(tiles, ring, h, &style) {
@@ -2052,8 +2275,8 @@ fn hall(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice) {
     let h = bl.height.clamp(3.6, 9.0) + dice.f() * 0.1;
     let walls = walls_of(ring, dice.f() * 0.04);
     let colour = if industrial { [srgb(188, 188, 182), srgb(166, 174, 180), srgb(196, 188, 170)][dice.index(3)] } else { pick(&RENDER, dice.seed >> 8) };
-    raise_walls(tiles, c, &walls, (0.0, h), colour, if industrial { Layer::Boards } else { Layer::Wall });
-    let joinery = Joinery { frame: srgb(228, 226, 220), shutter: colour, shutters: Shutters::None };
+    raise_walls(tiles, c, &walls, (0.0, h), colour, if industrial { Layer::Boards } else { Layer::Wall }, true);
+    let joinery = Joinery { frame: srgb(228, 226, 220), shutter: colour, shutters: Shutters::None, col: 0, old: false };
     let floors = ((h - 0.3) / 3.0).floor().max(1.0) as i32;
     let front = front_wall(map, &walls, c);
     for (i, w) in walls.iter().enumerate() {
@@ -2080,7 +2303,7 @@ fn hall(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice) {
         }
     }
     let f = frame_of(ring);
-    let style = RoofStyle { tiles: if industrial { srgb(120, 124, 130) } else { pick(&TILES, dice.seed >> 40) }, trim: srgb(214, 210, 200), wall: colour, pitch: 0.4, max_rise: 2.6, overhang: 0.4, gable: industrial };
+    let style = RoofStyle { tiles: if industrial { srgb(120, 124, 130) } else { pick(&TILES, dice.seed >> 40) }, trim: srgb(214, 210, 200), wall: colour, pitch: 0.4, max_rise: 2.6, overhang: 0.4, gable: industrial, layer: if industrial { Layer::Boards } else { Layer::Roof } };
     if h < 7.5 && f.fill > 0.82 && ring.len() <= 10 && f.half.x < 30.0 {
         rect_roof(tiles, f, h, &style);
     } else if h >= 7.5 || !rim_roof(tiles, ring, h, &style) {
@@ -2097,7 +2320,7 @@ fn church(tiles: &mut Tiles, bl: &Building, dice: &mut Dice) {
     let walls = walls_of(ring, 0.03);
     let colour = [srgb(240, 232, 214), srgb(238, 238, 232), srgb(232, 214, 168)][dice.index(3)];
     let stone = srgb(208, 202, 190);
-    raise_walls(tiles, c, &walls, (0.0, h), colour, Layer::Wall);
+    raise_walls(tiles, c, &walls, (0.0, h), colour, Layer::Wall, true);
     let arched = |tiles: &mut Tiles, w: &Wall, t: f32, y: (f32, f32), half: f32| {
         let trim = tiles.at(c, Layer::Trim);
         w.panel(trim, (t - half - 0.14, t + half + 0.14), (y.0 - 0.14, y.1), 0.04, stone);
@@ -2115,7 +2338,7 @@ fn church(tiles: &mut Tiles, bl: &Building, dice: &mut Dice) {
     }
     let f = frame_of(ring);
     let tiled = [srgb(150, 70, 46), srgb(92, 92, 98), srgb(112, 70, 54)][dice.index(3)];
-    let style = RoofStyle { tiles: tiled, trim: stone, wall: colour, pitch: 0.95, max_rise: 5.5, overhang: 0.35, gable: true };
+    let style = RoofStyle { tiles: tiled, trim: stone, wall: colour, pitch: 0.95, max_rise: 5.5, overhang: 0.35, gable: true, layer: Layer::Roof };
     let (u, half) = (f.u, f.half);
     let side = (half.y * 0.75).clamp(1.6, 2.6);
     let tower = f.mid + u * (half.x - side * 0.7);
@@ -2200,12 +2423,18 @@ fn speed_bump(m: &mut Builder, b: &Bump) {
 /// A repeating RGB texture of `w` x `h` pixels (powers of two) with its own mipmaps, so fine
 /// detail fades out in the distance instead of shimmering.
 fn tiled_texture(w: u32, h: u32, pixel: impl Fn(u32, u32) -> [f32; 3]) -> Image {
+    capped_texture(w, h, u32::MAX, pixel)
+}
+
+/// As `tiled_texture`, with at most `max_levels` mip levels (an atlas stops before its cells
+/// blur into each other).
+fn capped_texture(w: u32, h: u32, max_levels: u32, pixel: impl Fn(u32, u32) -> [f32; 3]) -> Image {
     let mut level: Vec<[f32; 3]> = (0..w * h).map(|i| pixel(i % w, i / w)).collect();
     let (mut lw, mut lh, mut levels) = (w, h, 1);
     let mut data = Vec::new();
     loop {
         data.extend(level.iter().flat_map(|c| [c[0].clamp(0.0, 255.0) as u8, c[1].clamp(0.0, 255.0) as u8, c[2].clamp(0.0, 255.0) as u8, 255]));
-        if lw == 1 && lh == 1 {
+        if (lw == 1 && lh == 1) || levels >= max_levels {
             break;
         }
         let (nw, nh) = ((lw / 2).max(1), (lh / 2).max(1));
@@ -2332,19 +2561,189 @@ fn facade_texture() -> Image {
     })
 }
 
-fn plaster_texture() -> Image {
-    tiled_texture(64, 64, |x, y| grey(250.0 + grain(x, y, 61) * 10.0))
+/// The window atlas: 8 x 4 cells of WIN_CELL px. Rows: WIN_PLAIN (two-leaf PVC), WIN_ROLLER
+/// (roller box, shutter part way down), WIN_OLD (wooden, transom, white stucco surround),
+/// WIN_FRENCH (glazed door; its last cell is the louvred shutter). Columns: the four
+/// WIN_FRAMES, then the same with net curtains. Each cell has the reveal's shadow painted in.
+fn window_atlas() -> Image {
+    let cells = (WIN_CELL - 2 * WIN_GUTTER) as f32;
+    capped_texture(WIN_CELL * 8, WIN_CELL * 4, 5, |x, y| {
+        let (col, row) = (x / WIN_CELL, y / WIN_CELL);
+        // The gutter repeats the cell's edge.
+        let local = |p: u32| ((p % WIN_CELL) as f32 - WIN_GUTTER as f32 + 0.5).clamp(0.0, cells) / cells;
+        window_cell(row, col, local(x), local(y), x, y)
+    })
 }
 
-/// Roof tiles: courses along u with staggered joints. 2 m.
+/// One pixel of a window atlas cell at (`u`, `v`) in 0..1, `v` down the picture.
+fn window_cell(row: u32, col: u32, u: f32, v: f32, px: u32, py: u32) -> [f32; 3] {
+    let lerp = |a: [f32; 3], b: [f32; 3], k: f32| -> [f32; 3] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k) };
+    let mul = |a: [f32; 3], k: f32| a.map(|c| c * k);
+    if row == WIN_FRENCH && col == WIN_LOUVRE {
+        // Slats with a light top edge and a dark shadow under each, in a frame.
+        let edge = u < 0.08 || u > 0.92 || v < 0.05 || v > 0.95;
+        let s = (v * 16.0).fract();
+        return grey(if edge { 200.0 } else { 150.0 + 100.0 * s.powf(0.6) - if s < 0.12 { 50.0 } else { 0.0 } });
+    }
+    let frame = WIN_FRAMES[(col % 4) as usize];
+    let curtain = col >= 4;
+    let glass = |gu: f32, gv: f32| -> [f32; 3] {
+        let sky = lerp([128.0, 150.0, 174.0], [36.0, 44.0, 56.0], gv.powf(0.7));
+        let glint = (-((gu * 0.7 + gv - 0.5) / 0.09).powi(2)).exp() * 26.0;
+        let pane = sky.map(|c| c + glint);
+        if curtain && gv > 0.04 {
+            let folds = 0.86 + 0.14 * (gu * std::f32::consts::TAU * 7.0).cos() + grain(px, py, 811) * 0.05;
+            lerp(pane, mul([226.0, 224.0, 216.0], folds), 0.68)
+        } else {
+            pane
+        }
+    };
+    // In a rectangle (l, t, r, b) of the cell: frame band `f`, the frame bevel shaded.
+    let framed = |u: f32, v: f32, r: (f32, f32, f32, f32), f: f32| -> Option<[f32; 3]> {
+        let d = (u - r.0).min(r.2 - u).min((v - r.1) * 1.2).min((r.3 - v) * 1.2);
+        (d < f).then(|| mul(frame, if (u - r.0) < f * 0.3 || (v - r.1) < f * 0.3 { 0.86 } else { 1.0 }))
+    };
+    let leaves = |u: f32, v: f32, r: (f32, f32, f32, f32), sash: f32, bars: bool| -> [f32; 3] {
+        let mid = (r.0 + r.2) / 2.0;
+        if (u - mid).abs() < sash * 1.2 {
+            return mul(frame, 0.95);
+        }
+        let leaf = if u < mid { (r.0, r.1, mid, r.3) } else { (mid, r.1, r.2, r.3) };
+        if let Some(c) = framed(u, v, leaf, sash) {
+            return mul(c, 0.96);
+        }
+        if bars && ((v - (leaf.1 + leaf.3) / 2.0).abs() < sash * 0.5) {
+            return frame;
+        }
+        glass((u - r.0) / (r.2 - r.0), (v - r.1) / (r.3 - r.1))
+    };
+    let mut c = match row {
+        WIN_ROLLER => {
+            let boxed = 0.18;
+            if v < boxed {
+                mul(frame, if v > boxed - 0.025 { 0.72 } else { 0.93 + 0.07 * (v / boxed) })
+            } else {
+                let w = (v - boxed) / (1.0 - boxed);
+                if let Some(f) = framed(u, w, (0.0, 0.0, 1.0, 1.0), 0.08) {
+                    f
+                } else if w < 0.42 {
+                    // The shutter, slat by slat, its foot rail darker.
+                    let s = (w * 22.0).fract();
+                    mul(frame, if w > 0.39 { 0.7 } else { 0.84 + 0.16 * s })
+                } else {
+                    leaves(u, w, (0.08, 0.06, 0.92, 0.94), 0.035, false)
+                }
+            }
+        }
+        WIN_OLD => {
+            // White stucco surround, deeper over the top (a little cornice), then the window.
+            let r = (0.15, 0.24, 0.85, 0.91);
+            if u < r.0 || u > r.2 || v < r.1 || v > r.3 {
+                let stucco = [242.0, 238.0, 228.0];
+                let k = if v < 0.07 { 0.93 } else if v < 0.1 { 0.78 } else if v < r.1 && v > r.1 - 0.035 { 0.84 } else { 1.0 };
+                let k = k * if (u - r.0).abs() < 0.02 || (u - r.2).abs() < 0.02 { 0.86 } else { 1.0 };
+                mul(stucco, k)
+            } else {
+                let (wu, wv) = ((u - r.0) / (r.2 - r.0), (v - r.1) / (r.3 - r.1));
+                if let Some(f) = framed(wu, wv, (0.0, 0.0, 1.0, 1.0), 0.07) {
+                    f
+                } else if (wv - 0.3).abs() < 0.03 {
+                    frame
+                } else if wv < 0.3 {
+                    glass(wu, wv)
+                } else {
+                    leaves(wu, wv, (0.07, 0.33, 0.93, 0.94), 0.04, true)
+                }
+            }
+        }
+        WIN_FRENCH => {
+            if let Some(f) = framed(u, v, (0.0, 0.0, 1.0, 1.0), 0.07) {
+                f
+            } else if v > 0.82 && (u - 0.5).abs() > 0.05 {
+                // Kick panels.
+                mul(frame, if (v - 0.84).abs() < 0.01 || (v - 0.95).abs() < 0.01 { 0.8 } else { 0.94 })
+            } else {
+                leaves(u, v, (0.07, 0.05, 0.93, 0.84), 0.03, false)
+            }
+        }
+        _ => framed(u, v, (0.0, 0.0, 1.0, 1.0), 0.08).unwrap_or_else(|| leaves(u, v, (0.08, 0.06, 0.92, 0.94), 0.035, false)),
+    };
+    // The reveal: the top and one side of the opening lie in the wall's shadow.
+    let top = if row == WIN_OLD { 0.24 } else if row == WIN_ROLLER { 0.18 } else { 0.0 };
+    if v >= top {
+        let k = 1.0 - 0.38 * (1.0 - ((v - top) / 0.1).min(1.0)) - 0.18 * (1.0 - (u / 0.07).min(1.0));
+        let inside = row != WIN_OLD || (u > 0.15 && u < 0.85 && v < 0.91);
+        if inside {
+            c = mul(c, k.max(0.5));
+        }
+    }
+    c
+}
+
+/// Weathered render, PLASTER_M square: broad blotches, faint rain runs down from the top,
+/// stipple. Grey, so each house's colour tints it.
+fn plaster_texture() -> Image {
+    tiled_texture(256, 256, |x, y| {
+        let (fx, fy) = (x as f32 / 256.0, y as f32 / 256.0);
+        let blotch = (noise(fx, fy, 3, 611) - 0.5) * 0.12 + (noise(fx, fy, 8, 612) - 0.5) * 0.09;
+        let runs = (noise(fx, 0.0, 40, 613) - 0.5) * 0.07 * noise(fx, fy, 4, 614);
+        let stipple = grain(x, y, 615) * 0.06 + (noise(fx, fy, 64, 616) - 0.5) * 0.05;
+        grey(240.0 * (1.0 + blotch + runs + stipple))
+    })
+}
+
+/// One repeat of the roof texture, metres across and up the slope: 16 x 16 tiles.
+const ROOF_U: f32 = 4.8;
+const ROOF_V: f32 = 5.4;
+
+/// Interlocking clay tiles in courses (rows run down the picture toward the eave), each tile a
+/// raised roll that throws a shadow line under its lower lip, tile by tile a little different,
+/// with weathered patches and the odd replaced tile. Shade is baked in: no normal map.
 fn roof_texture() -> Image {
-    tiled_texture(128, 128, |x, y| {
-        let course = y / 16;
-        let low = (y % 16) as f32 / 16.0;
-        let tile = (x + course * 5) / 10;
-        let joint = (x + course * 5) % 10 == 0;
-        let v = 205.0 + low * 55.0 + (hf((tile as u64) << 8 | course as u64) - 0.5) * 28.0 - if joint { 30.0 } else { 0.0 } - if y % 16 == 15 { 55.0 } else { 0.0 };
-        grey(v + grain(x, y, 71) * 12.0)
+    let px = 32.0;
+    tiled_texture(512, 512, |x, y| {
+        let (tx, ty) = (x / 32, y / 32);
+        let (fx, fy) = ((x % 32) as f32 / px, (y % 32) as f32 / px);
+        let id = hash((tx as u64) << 8 | ty as u64 | 0x7100);
+        let wave = 0.5 - 0.5 * (fx * std::f32::consts::TAU).cos();
+        let joint = ((fx.min(1.0 - fx)) / 0.06).min(1.0);
+        // Dark just below the tile above (its lip's shadow), lighter toward this tile's own lip.
+        let lip = (fy / 0.11).min(1.0);
+        let mut k = (0.8 + 0.2 * joint) * (0.42 + 0.58 * lip) * (0.82 + 0.18 * wave) * (0.86 + 0.14 * fy) * (0.9 + 0.18 * hf(id));
+        if hf(id ^ 0x55) < 0.02 {
+            k *= if hf(id ^ 0x56) < 0.5 { 1.18 } else { 0.8 };
+        }
+        let (gx, gy) = (x as f32 / 512.0, y as f32 / 512.0);
+        k *= 1.0 + (noise(gx, gy, 3, 711) - 0.5) * 0.16 + (noise(gx, gy, 9, 712) - 0.5) * 0.08;
+        grey(300.0 * k + grain(x, y, 713) * 10.0)
+    })
+}
+
+/// Old beaver-tail tiles at the roof texture's scale: 32 x 32 tiles with rounded tails,
+/// courses half a tile apart, each tile a different tone, dark where the course below shows
+/// through, patches of moss.
+fn beaver_texture() -> Image {
+    tiled_texture(512, 512, |x, y| {
+        let ty = y / 16;
+        let shift = if ty % 2 == 1 { 8 } else { 0 };
+        let tx = ((x + shift) / 16) % 32;
+        let (fx, fy) = (((x + shift) % 16) as f32 / 16.0, (y % 16) as f32 / 16.0);
+        let id = hash((tx as u64) << 8 | ty as u64 | 0x8100);
+        let r = (fx - 0.5) * 2.0;
+        let under = fy > 1.0 - 0.38 * r * r;
+        let mut k = if under {
+            0.48
+        } else {
+            (0.72 + 0.28 * (fy / 0.2).min(1.0)) * (0.88 + 0.12 * (1.0 - r.abs())) * (0.8 + 0.34 * hf(id))
+        };
+        if !under && (fx < 0.06 || fx > 0.94) {
+            k *= 0.72;
+        }
+        let (gx, gy) = (x as f32 / 512.0, y as f32 / 512.0);
+        k *= 1.0 + (noise(gx, gy, 3, 821) - 0.5) * 0.2 + (noise(gx, gy, 10, 822) - 0.5) * 0.1;
+        let moss = ((noise(gx, gy, 5, 823) - 0.6) / 0.25).clamp(0.0, 1.0) * (0.5 + 0.5 * noise(gx, gy, 40, 824));
+        let v = 290.0 * k + grain(x, y, 825) * 12.0;
+        [v * (1.0 - moss * 0.4), v * (1.0 - moss * 0.12), v * (1.0 - moss * 0.6)]
     })
 }
 
@@ -2486,6 +2885,17 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
             yard(&mut tiles, map, bl, hash(seed ^ 0x9A6D));
         }
     }
+    // For test scripts: how many old village houses, and where a few stand (with the way to
+    // their street).
+    let old: Vec<(Vec2, Vec2)> = map
+        .buildings
+        .iter()
+        .filter(|bl| !in_home_zone(centroid(&bl.ring)) && in_detail_zone((bl.min + bl.max) * 0.5) && use_of(bl, footprint_of(bl)) == Use::House)
+        .filter_map(|bl| old_kind(map, bl).filter(|k| k.0 == OldKind::Gable).map(|k| (centroid(&bl.ring), k.1)))
+        .collect();
+    let houses = map.buildings.iter().filter(|bl| in_detail_zone((bl.min + bl.max) * 0.5) && use_of(bl, footprint_of(bl)) == Use::House).count();
+    let eave = map.buildings.iter().filter(|bl| in_detail_zone((bl.min + bl.max) * 0.5) && use_of(bl, footprint_of(bl)) == Use::House && old_kind(map, bl).is_some_and(|k| k.0 == OldKind::Eave)).count();
+    info!("world: {houses} houses, {eave} old eave-to-street, {} old gable-to-street houses; first {:?}", old.len(), old.iter().take(6).map(|(c, s)| (c.x.round(), c.y.round(), s.x, s.y)).collect::<Vec<_>>());
     for (i, d) in doors.iter().enumerate() {
         driveway(&mut tiles, map, d, hash(i as u64 ^ 0xD81));
     }
@@ -2541,7 +2951,9 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         (Layer::Boards, surface(Some(boards_texture()), 0.85, 0.3)),
         (Layer::Trim, plain.clone()),
         (Layer::Glass, surface(None, 0.08, 0.85)),
+        (Layer::Window, surface(Some(window_atlas()), 0.35, 0.45)),
         (Layer::Roof, surface(Some(roof_texture()), 0.72, 0.3)),
+        (Layer::RoofOld, surface(Some(beaver_texture()), 0.88, 0.22)),
         (Layer::Tree, surface(Some(leaf_texture()), 0.95, 0.18)),
         (Layer::Wood, plain),
     ]);
@@ -2562,7 +2974,7 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         // mesh drawn costs CPU. Small things go sooner. (Reach is measured from the tile middle.)
         #[cfg(target_arch = "wasm32")]
         e.insert(crate::WebCull(match layer {
-            Layer::Tuft | Layer::Mark | Layer::Trim | Layer::Glass => 2200.0,
+            Layer::Tuft | Layer::Mark | Layer::Trim | Layer::Glass | Layer::Window => 2200.0,
             Layer::Tree | Layer::Wood => 5000.0,
             _ => 7000.0,
         }));

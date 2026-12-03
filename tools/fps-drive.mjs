@@ -1,9 +1,10 @@
 // Headed fps while really driving: node tools/fps-drive.mjs <place key 1-9> <out dir>
 // Jumps to a place, holds W 4 s to get up to speed, then counts rAF frames for 8 s still holding W.
 import pw from '/Users/marcel/.nvm/versions/node/v22.23.2/lib/node_modules/playwright/index.js';
+import { launchBg } from '/Users/marcel/code/gti-drive/.pw/bg.mjs';
 const { chromium } = pw;
 const [key = '4', out = '.'] = process.argv.slice(2);
-const browser = await chromium.launch({ headless: false, args: ['--use-gl=angle', '--use-angle=metal', '--ignore-gpu-blocklist', '--enable-gpu'] });
+const browser = await launchBg(pw, { headless: false, args: ['--mute-audio', '--use-gl=angle', '--use-angle=metal', '--ignore-gpu-blocklist', '--enable-gpu'] });
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
 page.on('pageerror', e => console.log('[err]', e.message));
 // TRAFFIC=0 switches the traffic setting off (stored like the in-game settings panel does).

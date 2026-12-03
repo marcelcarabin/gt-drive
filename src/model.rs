@@ -1316,10 +1316,12 @@ pub fn update_model(
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function gti_ready() { window.dispatchEvent(new Event('gti-ready')); }
 export function gti_param(k) { return new URLSearchParams(window.location.search).get(k) ?? (window.gtiDefaults && window.gtiDefaults[k]) ?? ''; }
-export function gti_car(t, x, z, heading, speed, steer, impact, engine_on, rpm, gear) { const c = window.__car; window.__car = { t, x, z, heading, speed, steer, impact, engine_on, rpm, gear, hits: (c ? c.hits : 0) + (impact > 0.5 ? 1 : 0), hardest: Math.max(c ? c.hardest : 0, impact) }; }")]
+export function gti_car(t, x, z, heading, speed, steer, impact, engine_on, rpm, gear) { const c = window.__car; window.__car = { t, x, z, heading, speed, steer, impact, engine_on, rpm, gear, hits: (c ? c.hits : 0) + (impact > 0.5 ? 1 : 0), hardest: Math.max(c ? c.hardest : 0, impact) }; }
+export function gti_goto() { const g = window.__goto; window.__goto = null; return g ? g.join(',') : ''; }")]
 extern "C" {
     fn gti_ready();
     fn gti_param(key: &str) -> String;
+    fn gti_goto() -> String;
     #[allow(clippy::too_many_arguments)]
     fn gti_car(t: f64, x: f32, z: f32, heading: f32, speed: f32, steer: f32, impact: f32, engine_on: bool, rpm: f32, gear: i32);
 }
@@ -1327,11 +1329,20 @@ extern "C" {
 /// Mirrors the car's state into `window.__car` (time s, position m, heading rad, forward speed m/s,
 /// front wheel angle rad, this frame's impact m/s, plus a running count of frames with a knock and the
 /// hardest knock) for browser test scripts. Only with `?probe=1` in the page URL.
-pub fn probe_car(time: Res<Time>, cars: Query<&crate::car::Car>, mut on: Local<Option<bool>>) {
+/// Test scripts may also set `window.__goto = [x, z, heading]` to put the car there.
+pub fn probe_car(time: Res<Time>, mut cars: Query<&mut crate::car::Car>, mut on: Local<Option<bool>>) {
     if !*on.get_or_insert_with(|| url_param("probe") == "1") {
         return;
     }
-    let Ok(c) = cars.single() else { return };
+    let Ok(mut c) = cars.single_mut() else { return };
+    #[cfg(target_arch = "wasm32")]
+    {
+        let g: Vec<f32> = gti_goto().split(',').filter_map(|v| v.parse().ok()).collect();
+        if g.len() == 3 {
+            c.place(Vec2::new(g[0], g[1]), g[2]);
+        }
+    }
+    let c = &*c;
     #[cfg(target_arch = "wasm32")]
     gti_car(time.elapsed_secs_f64(), c.pos.x, c.pos.y, c.heading, c.speed(), c.steer, c.impact, c.engine_on, c.rpm, c.gear);
     #[cfg(not(target_arch = "wasm32"))]
