@@ -228,7 +228,7 @@ fn apply(
     mut kit: Query<&mut Visibility, (With<BodyKit>, Without<Neon>, Without<GaragePanel>)>,
 ) {
     for mut v in &mut kit {
-        *v = if garage.kit { Visibility::Inherited } else { Visibility::Hidden };
+        v.set_if_neq(if garage.kit { Visibility::Inherited } else { Visibility::Hidden });
     }
     // Swap every wheel's rim face to the chosen alloy design.
     if let Some(rm) = &rim_meshes {
@@ -241,7 +241,7 @@ fn apply(
         }
     }
     if let Ok(mut v) = panel.single_mut() {
-        *v = if garage.open { Visibility::Inherited } else { Visibility::Hidden };
+        v.set_if_neq(if garage.open { Visibility::Inherited } else { Visibility::Hidden });
     }
     // The garage washes the car; out on the road the dirt builds back up (car.rs).
     let mut grime = 0.0;
@@ -253,7 +253,9 @@ fn apply(
         if std::env::var("GTI_GRIME").is_ok() {
             car.grime = 0.9;
         }
-        grime = car.grime;
+        // Quantised to 1/128 steps: the paint material only changes when the visible step does
+        // (grime creeps up every frame while driving, which re-prepared the material each frame).
+        grime = (car.grime * 128.0).round() / 128.0;
     }
     // get_mut marks the asset changed and Bevy re-prepares the material + bind group, so only
     // touch a material when the value really differs (this ran every frame before).
@@ -295,13 +297,20 @@ fn apply(
         }
     }
     if let Ok(mut v) = neon.single_mut() {
-        *v = if garage.neon_on { Visibility::Inherited } else { Visibility::Hidden };
+        v.set_if_neq(if garage.neon_on { Visibility::Inherited } else { Visibility::Hidden });
     }
     if let Ok(mut car) = cars.single_mut() {
-        car.power = garage.power;
-        car.grip = garage.grip;
+        if car.power != garage.power {
+            car.power = garage.power;
+        }
+        if car.grip != garage.grip {
+            car.grip = garage.grip;
+        }
     }
     if let Ok(mut t) = tune.single_mut() {
-        t.0 = format!("Power {:.0}%   Grip {:.0}%", garage.power * 100.0, garage.grip * 100.0);
+        let txt = format!("Power {:.0}%   Grip {:.0}%", garage.power * 100.0, garage.grip * 100.0);
+        if t.0 != txt {
+            t.0 = txt;
+        }
     }
 }
