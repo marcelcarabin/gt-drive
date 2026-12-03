@@ -173,6 +173,9 @@ impl Grid {
     }
 }
 
+/// Grid padding for buildings and obstacles: more than the car's 0.88 m collision circle.
+const OBSTACLE_PAD: f32 = 1.0;
+
 struct Reader<'a> {
     b: &'a [u8],
     i: usize,
@@ -309,7 +312,8 @@ impl Map {
     fn assemble(roads: Vec<Road>, buildings: Vec<Building>, water: Vec<Vec<Vec2>>, rivers: Vec<(f32, Vec<Vec2>)>, land: Vec<Land>, trees: Vec<Vec2>, signals: Vec<Vec2>, places: Vec<Place>) -> Map {
         let mut building_grid = Grid::default();
         for (i, b) in buildings.iter().enumerate() {
-            building_grid.insert_box(i as u32, b.min, b.max);
+            // Padded so a car circle centred in the next cell still finds an obstacle it touches.
+            building_grid.insert_box(i as u32, b.min - Vec2::splat(OBSTACLE_PAD), b.max + Vec2::splat(OBSTACLE_PAD));
         }
         let mut road_grid = Grid::default();
         let mut min = Vec2::splat(f32::MAX);
@@ -363,14 +367,14 @@ impl Map {
         best.map(|b| b.1)
     }
 
-    /// Buildings whose boxes touch the cell of `p`.
+    /// Buildings whose boxes (padded by OBSTACLE_PAD) touch the cell of `p`.
     /// Adds something solid that is not a mapped building (a fence, a parked car) so the car
     /// collides with it and the camera keeps out of it. Call after world::build has drawn the
     /// mapped buildings, or the obstacle would be drawn as a house.
     pub fn add_obstacle(&mut self, ring: Vec<Vec2>, height: f32) {
         let (min, max) = bounds(&ring);
         let id = self.buildings.len() as u32;
-        self.building_grid.insert_box(id, min, max);
+        self.building_grid.insert_box(id, min - Vec2::splat(OBSTACLE_PAD), max + Vec2::splat(OBSTACLE_PAD));
         self.buildings.push(Building { id: 0, height, kind: BuildingKind::Other, ring, min, max });
     }
 

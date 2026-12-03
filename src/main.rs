@@ -524,6 +524,8 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
         ))
         .with_children(|m| {
             m.spawn((MiniImage, ImageNode::new(map_image.clone()), Node { position_type: PositionType::Absolute, width: Val::Px(view.size.x as f32 * mini_zoom), height: Val::Px(view.size.y as f32 * mini_zoom), ..default() }));
+            // The next time-trial gate: a green dot, held on the edge when it is off the map.
+            m.spawn((MiniGate, Node { position_type: PositionType::Absolute, width: Val::Px(14.0), height: Val::Px(14.0), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(Color::srgb(0.15, 0.85, 0.3)), BorderColor::all(Color::WHITE), Visibility::Hidden));
             m.spawn((MiniArrow, ImageNode::new(arrow.clone()), Node { position_type: PositionType::Absolute, left: Val::Px(MINI / 2.0 - 16.0), top: Val::Px(MINI / 2.0 - 16.0), width: Val::Px(26.0), height: Val::Px(26.0), ..default() }, UiTransform::default()));
             m.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(6.0), top: Val::Px(6.0), width: Val::Px(22.0), height: Val::Px(22.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(PANEL))).with_children(|n| {
                 n.spawn((Text::new("N"), tf(15.0), TextColor(Color::WHITE)));
@@ -659,6 +661,8 @@ struct Help;
 struct MiniImage;
 #[derive(Component)]
 struct MiniArrow;
+#[derive(Component)]
+struct MiniGate;
 #[derive(Component)]
 struct BigMap;
 #[derive(Component)]
@@ -978,8 +982,9 @@ impl Scripted {
     }
 }
 
-fn drive(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, map: Res<MapRes>, ui: Res<Ui>, garage: Res<garage::Garage>, mut cars: Query<&mut Car>, mut scripted: Local<Scripted>) {
+fn drive(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, map: Res<MapRes>, ui: Res<Ui>, garage: Res<garage::Garage>, weather: Option<Res<weather::Weather>>, mut cars: Query<&mut Car>, mut scripted: Local<Scripted>) {
     let Ok(mut car) = cars.single_mut() else { return };
+    car.wet = weather.map_or(0.0, |w| w.now);
     let dt = time.delta_secs().min(0.05);
     let c = if ui.show_map || garage.open { Controls::default() } else { scripted.controls(dt, &car).unwrap_or_else(|| controls(&keys)) };
     // The hardest knock of this frame, for the crash sound and the camera.
@@ -992,8 +997,12 @@ fn drive(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, map: Res<MapRes>, ui:
     for i in 0..n {
         let mut ci = c;
         if i > 0 {
+            // One press acts once a frame, not once a substep (Enter would stop the engine in
+            // substep 0 and crank it again in substep 1).
             ci.shift_up = false;
             ci.shift_down = false;
+            ci.ignition = false;
+            ci.wake = false;
         }
         car.step(dt / n as f32, ci, &map.0);
     }
@@ -1069,6 +1078,8 @@ struct ChaseCam {
     reach: f32,
     shake: f32,
     time: f32,
+    /// Seconds the camera keeps looking back after reversing.
+    reverse_latch: f32,
     /// The garage camera's current shot, easing towards the one asked for; None outside the garage.
     show: Option<garage::Shot>,
 }
@@ -1222,8 +1233,14 @@ fn follow_camera(
     }
     s.pos = car.pos;
     s.time += dt;
-    // Hold V to glance back over the car.
-    let look_back = keys.pressed(KeyCode::KeyV);
+    // Hold V to glance back over the car; reversing looks back too (latched a moment so it does
+    // not flick as the car stops).
+    if car.gear == -1 && car.speed() < -1.5 {
+        s.reverse_latch = 0.6;
+    } else {
+        s.reverse_latch = (s.reverse_latch - dt).max(0.0);
+    }
+    let look_back = keys.pressed(KeyCode::KeyV) || (s.reverse_latch > 0.0 && car.gear == -1);
     // In a slide, look partly where the car is going, so you can see it.
     let mut want = car.heading;
     if look_back {
@@ -1301,7 +1318,7 @@ fn hud(
     let Ok(car) = cars.single() else { return };
     let kmh = (car.speed().abs() * 3.6).round();
     if let Ok(mut t) = speed.single_mut() {
-        t.0 = format!("{kmh}");
+        t.set_if_neq(Text::new(format!("{kmh}")));
     }
     if let Ok(mut t) = gear.single_mut() {
         let g = match car.gear {
@@ -1314,17 +1331,20 @@ fn hud(
             _ if car.automatic => "D",
             _ => "M",
         };
-        t.0 = format!("{mode}{g}");
+        // Engine off (not cranking): say so, the clearest cue that W or Enter is needed.
+        let label = if !car.engine_on && car.crank <= 0.0 { "OFF".to_string() } else { format!("{mode}{g}") };
+        t.set_if_neq(Text::new(label));
     }
     for (tick, mut colour) in &mut ticks {
         let red = tick.0 >= car::REDLINE - 300.0;
-        colour.0 = match (tick.0 <= car.rpm, red) {
+        let c = match (tick.0 <= car.rpm, red) {
             (true, true) => Color::srgb(1.0, 0.12, 0.10),
             (true, false) if tick.0 > 5000.0 => Color::srgb(1.0, 0.70, 0.30),
             (true, false) => Color::srgb(0.95, 0.96, 1.0),
             (false, true) => Color::srgba(0.9, 0.1, 0.1, 0.35),
             (false, false) => Color::srgba(1.0, 1.0, 1.0, 0.14),
         };
+        colour.set_if_neq(BackgroundColor(c));
     }
     if ui.frame % 10 == 0 {
         let m = &map.0;
@@ -1345,25 +1365,32 @@ fn hud(
             None => (place, String::new()),
         };
         if let Ok(mut v) = panel.single_mut() {
-            *v = if top.is_empty() || garage.open { Visibility::Hidden } else { Visibility::Inherited };
+            v.set_if_neq(if top.is_empty() || garage.open { Visibility::Hidden } else { Visibility::Inherited });
         }
         if let Ok(mut t) = street.single_mut() {
-            t.0 = top;
+            t.set_if_neq(Text::new(top));
         }
         if let Ok(mut t) = area.single_mut() {
-            t.0 = under;
+            t.set_if_neq(Text::new(under));
         }
     }
     if let Ok(mut v) = help.single_mut() {
         // The garage hides the help bar and its button so they do not cover the car.
-        *v = if ui.show_help && !garage.open { Visibility::Inherited } else { Visibility::Hidden };
+        v.set_if_neq(if ui.show_help && !garage.open { Visibility::Inherited } else { Visibility::Hidden });
     }
     if let Ok(mut v) = info.single_mut() {
         v.set_if_neq(if garage.open { Visibility::Hidden } else { Visibility::Inherited });
     }
 }
 
-fn minimap(ui: Res<Ui>, cars: Query<&Car>, mut img: Query<&mut Node, (With<MiniImage>, Without<MiniArrow>)>, mut arrow: Query<&mut UiTransform, With<MiniArrow>>) {
+fn minimap(
+    ui: Res<Ui>,
+    cars: Query<&Car>,
+    trial: Res<game::Trial>,
+    mut img: Query<&mut Node, (With<MiniImage>, Without<MiniArrow>, Without<MiniGate>)>,
+    mut arrow: Query<&mut UiTransform, With<MiniArrow>>,
+    mut gate: Query<(&mut Node, &mut Visibility), (With<MiniGate>, Without<MiniImage>)>,
+) {
     let Ok(car) = cars.single() else { return };
     let full = ui.view.scale / MINI_METRES_PER_PX * ui.mini_zoom;
     let px = ui.view.px(car.pos) * full;
@@ -1378,6 +1405,23 @@ fn minimap(ui: Res<Ui>, cars: Query<&Car>, mut img: Query<&mut Node, (With<MiniI
     }
     if let Ok(mut t) = arrow.single_mut() {
         t.rotation = Rot2::radians(car.heading + std::f32::consts::FRAC_PI_2);
+    }
+    if let Ok((mut n, mut vis)) = gate.single_mut() {
+        let want = if let Some(g) = trial.next_gate() {
+            // Offset from the car on the minimap, kept inside its edge.
+            let d = ui.view.px(g) * full - px;
+            let edge = half - 9.0;
+            let d = d * (edge / d.abs().max_element().max(edge));
+            let (left, top) = (Val::Px(half + d.x - 7.0), Val::Px(half + d.y - 7.0));
+            if n.left != left || n.top != top {
+                n.left = left;
+                n.top = top;
+            }
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        vis.set_if_neq(want);
     }
 }
 
@@ -1448,10 +1492,23 @@ fn big_map(
     }
 }
 
-fn keys(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, map: Res<MapRes>, mut cars: Query<&mut Car>, mut muted: ResMut<Muted>, mut windows: Query<&mut Window>) {
+fn keys(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, map: Res<MapRes>, garage: Res<garage::Garage>, mut cars: Query<&mut Car>, mut muted: ResMut<Muted>, mut windows: Query<&mut Window>) {
     ui.frame += 1;
     // Controls stay on screen at all times (user request); H still toggles them by hand.
     let Ok(mut car) = cars.single_mut() else { return };
+    if keys.just_pressed(KeyCode::KeyN) {
+        muted.0 = !muted.0;
+    }
+    if keys.just_pressed(KeyCode::KeyF) {
+        if let Ok(mut w) = windows.single_mut() {
+            w.mode = if w.mode == WindowMode::Windowed { WindowMode::BorderlessFullscreen(MonitorSelection::Current) } else { WindowMode::Windowed };
+        }
+    }
+    // The garage has its own keys (K/Esc, A/D spin): the driving ones wait until it closes, so a
+    // stray G cannot overwrite home and 1-9 cannot teleport the car out of the room.
+    if garage.open {
+        return;
+    }
     if keys.just_pressed(KeyCode::KeyM) {
         ui.show_map = !ui.show_map;
     }
@@ -1472,18 +1529,10 @@ fn keys(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, ma
     if keys.just_pressed(KeyCode::BracketLeft) {
         ui.mini_zoom = (ui.mini_zoom / 1.3).max(0.4);
     }
-    if keys.just_pressed(KeyCode::KeyN) {
-        muted.0 = !muted.0;
-    }
     if keys.just_pressed(KeyCode::KeyT) {
         car.automatic = !car.automatic;
         if car.gear == 0 {
             car.gear = 1;
-        }
-    }
-    if keys.just_pressed(KeyCode::KeyF) {
-        if let Ok(mut w) = windows.single_mut() {
-            w.mode = if w.mode == WindowMode::Windowed { WindowMode::BorderlessFullscreen(MonitorSelection::Current) } else { WindowMode::Windowed };
         }
     }
     if keys.just_pressed(KeyCode::KeyG) {

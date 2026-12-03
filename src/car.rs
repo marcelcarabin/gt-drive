@@ -62,6 +62,11 @@ pub struct Car {
     pub gear: i32,
     pub automatic: bool,
     pub shift_timer: f32,
+    /// Automatic: S at a standstill selects reverse only once armed (brake let go while stopped),
+    /// so braking to a stop and holding S at a junction never rolls you backwards.
+    rev_armed: bool,
+    /// 0 dry, 1 full rain: wet roads hold a fifth less.
+    pub wet: f32,
     pub wheel_spin: f32,
     pub pitch: f32,
     pub roll: f32,
@@ -100,6 +105,8 @@ impl Car {
             gear: 1,
             automatic: true,
             shift_timer: 0.0,
+            rev_armed: true,
+            wet: 0.0,
             wheel_spin: 0.0,
             pitch: 0.0,
             roll: 0.0,
@@ -148,13 +155,20 @@ impl Car {
         let (mu, rolling) = match road {
             Some(r) if r.dirt => (0.75, 230.0),
             Some(_) => (1.0, 150.0),
-            None => (0.68, 480.0),
+            None => (0.68, 480.0 + 60.0 * vx.abs()),
         };
+        let mu = mu * (1.0 - 0.2 * self.wet);
 
         // Arcade reverse: holding brake at a standstill selects reverse, throttle selects first.
         let (mut throttle, mut brake) = (c.throttle, c.brake);
         if self.automatic {
-            if self.gear >= 1 && vx.abs() < 0.6 && c.brake > 0.5 && c.throttle < 0.1 {
+            let stopped = vx.abs() < 0.6;
+            if !stopped {
+                self.rev_armed = false;
+            } else if c.brake < 0.1 {
+                self.rev_armed = true;
+            }
+            if self.gear >= 1 && stopped && c.brake > 0.5 && c.throttle < 0.1 && self.rev_armed {
                 self.gear = -1;
             } else if self.gear == -1 && c.throttle > 0.1 {
                 // Throttle leaves reverse at once: first gear then brakes and pulls forward,
@@ -211,7 +225,9 @@ impl Car {
         let shifting = self.shift_timer > 0.0;
         let mut drive = 0.0;
         let coupled = wheel_rpm * ratio;
-        if ratio != 0.0 {
+        if !self.engine_on {
+            // Handled below: no drive, the needle at zero or spinning while cranking.
+        } else if ratio != 0.0 {
             // In first and reverse the clutch slips so the car can pull away.
             let floor = if self.gear.abs() == 1 { IDLE + throttle * 1900.0 } else { IDLE };
             let target = coupled.clamp(floor, REDLINE + 150.0);
@@ -397,13 +413,16 @@ impl Car {
                         let vn = self.vel.dot(n);
                         if vn < 0.0 {
                             self.impact = self.impact.max(-vn);
-                            self.vel -= n * vn * 1.25;
+                            // A quarter of the speed into the wall comes back, at most 2 m/s.
+                            self.vel += n * (-vn + (-vn * 0.25).min(2.0));
                             // Friction along the wall grows with how hard we hit it, so a
                             // scrape slows the car a little and a square hit stops it.
                             let along = n.perp();
                             let vt = self.vel.dot(along);
                             self.vel -= along * vt.signum() * (-vn * 0.35).min(vt.abs());
                             self.yaw_rate *= 1.0 - (-vn * 0.12).min(0.5);
+                            // A hit off the centre line (nose or tail circle) turns the car.
+                            self.yaw_rate = (self.yaw_rate + off * fwd.perp_dot(n) * -vn * 0.08).clamp(-2.5, 2.5);
                         }
                     }
                 }

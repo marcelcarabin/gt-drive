@@ -22,6 +22,19 @@ const EXHAUST_Z: [f32; 2] = [-0.56, 0.56];
 struct SkidMark {
     life: f32,
     alpha0: f32,
+    /// Index into FxAssets::skid_mats of the material shown now.
+    level: usize,
+}
+
+/// Skid marks share a few materials of stepped darkness and fade by swapping between them, so
+/// a long drift does not make a material (and a draw batch) per patch.
+const SKID_LEVELS: usize = 10;
+/// Mesh length of one patch; each is stretched to its segment.
+const SKID_LEN: f32 = 0.45;
+const SKID_ALPHA_MAX: f32 = 0.75;
+
+fn skid_level(alpha: f32) -> usize {
+    ((alpha / SKID_ALPHA_MAX * SKID_LEVELS as f32).round() as usize).clamp(1, SKID_LEVELS) - 1
 }
 
 /// A short-lived flame flash at the exhaust tip.
@@ -30,12 +43,15 @@ struct Flame {
     life: f32,
     max: f32,
     size: f32,
+    /// Where on the car it burns (car frame), so it stays at the tailpipe at speed.
+    at: Vec3,
 }
 
 /// Shared meshes for the effects.
 #[derive(Resource)]
 struct FxAssets {
     skid: Handle<Mesh>,
+    skid_mats: Vec<Handle<StandardMaterial>>,
     flame: Handle<Mesh>,
     flame_mat: Handle<StandardMaterial>,
 }
@@ -84,7 +100,17 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
     });
     commands.insert_resource(FxAssets {
         // A patch of tyre width, a touch longer than the spacing so marks join into a line.
-        skid: meshes.add(Plane3d::default().mesh().size(0.45, 0.22)),
+        skid: meshes.add(Plane3d::default().mesh().size(SKID_LEN, 0.22)),
+        skid_mats: (1..=SKID_LEVELS)
+            .map(|i| {
+                mats.add(StandardMaterial {
+                    base_color: Color::srgba(0.02, 0.02, 0.02, SKID_ALPHA_MAX * i as f32 / SKID_LEVELS as f32),
+                    unlit: true,
+                    alpha_mode: AlphaMode::Blend,
+                    ..default()
+                })
+            })
+            .collect(),
         flame: meshes.add(Plane3d::default().mesh().size(0.34, 0.34)),
         flame_mat,
     });
@@ -126,7 +152,6 @@ fn skid_marks(
     fx: Res<FxAssets>,
     mut trails: ResMut<Trails>,
     mut commands: Commands,
-    mut mats: ResMut<Assets<StandardMaterial>>,
 ) {
     let Ok(car) = car_q.single() else { return };
     let rot = Quat::from_rotation_y(-car.heading);
@@ -145,26 +170,25 @@ fn skid_marks(
             None => true,
         };
         if lay {
-            let dir = match trails.0[i] {
-                Some(prev) => here - prev,
-                None => Vec2::from_angle(-car.heading).rotate(Vec2::X), // heading forward
+            // From the last patch to here (or a short patch along the car for the first one),
+            // stretched to cover the gap so marks stay a line at any speed.
+            let (from, dir) = match trails.0[i] {
+                Some(prev) => (prev, here - prev),
+                None => (here, car.forward() * 0.2),
             };
+            let len = dir.length().max(0.2);
             let yaw = -dir.y.atan2(dir.x);
+            let mid = (from + here) * 0.5;
             let dark = (car.skid - 0.3).clamp(0.0, 0.6) / 0.6;
             let alpha0 = 0.35 + 0.4 * dark;
-            let mat = mats.add(StandardMaterial {
-                base_color: Color::srgba(0.02, 0.02, 0.02, alpha0),
-                unlit: true,
-                alpha_mode: AlphaMode::Blend,
-                ..default()
-            });
+            let level = skid_level(alpha0);
             commands.spawn((
-                SkidMark { life: 7.0, alpha0 },
+                SkidMark { life: 7.0, alpha0, level },
                 Mesh3d(fx.skid.clone()),
-                MeshMaterial3d(mat),
+                MeshMaterial3d(fx.skid_mats[level].clone()),
                 NotShadowCaster,
                 NotShadowReceiver,
-                Transform::from_translation(wp).with_rotation(Quat::from_rotation_y(yaw)),
+                Transform::from_xyz(mid.x, wp.y, mid.y).with_rotation(Quat::from_rotation_y(yaw)).with_scale(Vec3::new((len + 0.25) / SKID_LEN, 1.0, 1.0)),
             ));
             trails.0[i] = Some(here);
         }
@@ -184,7 +208,7 @@ fn exhaust_pops(car_q: Query<&Car>, fx: Res<FxAssets>, mut lift: ResMut<Lift>, t
         for z in EXHAUST_Z {
             let wp = base + rot * Vec3::new(EXHAUST_X, EXHAUST_Y, z);
             commands.spawn((
-                Flame { life: 0.2, max: 0.2, size: big * 1.5 },
+                Flame { life: 0.2, max: 0.2, size: big * 1.5, at: Vec3::new(EXHAUST_X, EXHAUST_Y, z) },
                 Mesh3d(fx.flame.clone()),
                 MeshMaterial3d(fx.flame_mat.clone()),
                 NotShadowCaster,
@@ -214,21 +238,25 @@ fn exhaust_pops(car_q: Query<&Car>, fx: Res<FxAssets>, mut lift: ResMut<Lift>, t
 fn fade(
     time: Res<Time>,
     mut commands: Commands,
-    mut marks: Query<(Entity, &mut SkidMark, &MeshMaterial3d<StandardMaterial>)>,
+    fx: Res<FxAssets>,
+    car_q: Query<&Car>,
+    mut marks: Query<(Entity, &mut SkidMark, &mut MeshMaterial3d<StandardMaterial>)>,
     mut flames: Query<(Entity, &mut Flame, &mut Transform)>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
 ) {
     let dt = time.delta_secs();
-    for (e, mut m, mat) in &mut marks {
+    for (e, mut m, mut mat) in &mut marks {
         m.life -= dt;
         if m.life <= 0.0 {
             commands.entity(e).despawn();
         } else if m.life < 1.5 {
-            if let Some(mut sm) = mats.get_mut(&mat.0) {
-                sm.base_color = sm.base_color.with_alpha(m.alpha0 * (m.life / 1.5));
+            let level = skid_level(m.alpha0 * (m.life / 1.5));
+            if level != m.level {
+                m.level = level;
+                mat.0 = fx.skid_mats[level].clone();
             }
         }
     }
+    let car = car_q.single().ok();
     for (e, mut f, mut t) in &mut flames {
         f.life -= dt;
         if f.life <= 0.0 {
@@ -238,6 +266,12 @@ fn fade(
             let k = (f.life / f.max).clamp(0.0, 1.0);
             let s = f.size * (0.5 + 0.9 * k) * (1.3 - k);
             t.scale = Vec3::splat(s.max(0.05));
+            // Ride with the car.
+            if let Some(car) = car {
+                let rot = Quat::from_rotation_y(-car.heading);
+                t.translation = Vec3::new(car.pos.x, layer_road_top(), car.pos.y) + rot * f.at;
+                t.rotation = rot * Quat::from_rotation_z(FRAC_PI_2);
+            }
         }
     }
 }

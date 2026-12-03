@@ -42,6 +42,13 @@ pub struct Trial {
     banner: f32,
 }
 
+impl Trial {
+    /// Where the next gate stands while a trial runs, for the minimap.
+    pub fn next_gate(&self) -> Option<Vec2> {
+        if self.phase == Phase::Running { self.gates.get(self.next).copied() } else { None }
+    }
+}
+
 impl Default for Trial {
     fn default() -> Trial {
         Trial { phase: Phase::Idle, gates: Vec::new(), next: 0, clock: 0.0, best: None, top_kmh: 0.0, banner: 0.0 }
@@ -138,8 +145,8 @@ pub fn build(mut commands: Commands, ui: Res<Ui>, map: Res<MapRes>, mut meshes: 
 }
 
 /// B starts a trial (or restarts one); it also cancels a running one.
-fn start_stop(keys: Res<ButtonInput<KeyCode>>, ui: Res<Ui>, mut trial: ResMut<Trial>, gate_assets: Option<Res<GateAssets>>, gates: Query<Entity, With<Gate>>, mut commands: Commands) {
-    if ui.show_map || !keys.just_pressed(KeyCode::KeyB) {
+fn start_stop(keys: Res<ButtonInput<KeyCode>>, ui: Res<Ui>, garage: Res<crate::garage::Garage>, mut trial: ResMut<Trial>, gate_assets: Option<Res<GateAssets>>, gates: Query<Entity, With<Gate>>, mut commands: Commands) {
+    if ui.show_map || garage.open || !keys.just_pressed(KeyCode::KeyB) {
         return;
     }
     let Some(assets) = gate_assets else { return };
@@ -198,7 +205,10 @@ fn run_trial(
     trial.top_kmh = trial.top_kmh.max(car.speed().abs() * 3.6);
 
     if trial.phase == Phase::Running {
-        trial.clock += dt;
+        // The clock starts at the first gate, so every run has the same start.
+        if trial.next > 0 {
+            trial.clock += dt;
+        }
         // Clip the next gate?
         if let Some(&target) = trial.gates.get(trial.next) {
             if car.pos.distance(target) < GATE_R {
@@ -234,21 +244,23 @@ fn run_trial(
     // HUD.
     let show = !matches!(trial.phase, Phase::Idle);
     if let Ok(mut v) = panel.single_mut() {
-        *v = if show { Visibility::Inherited } else { Visibility::Hidden };
+        v.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
     }
     if let Ok(mut t) = clock_txt.single_mut() {
-        t.0 = match trial.phase {
+        // Written only when it changes: each write re-lays the text out.
+        t.set_if_neq(Text::new(match trial.phase {
             Phase::Finished(f) => fmt_time(f),
             _ => fmt_time(trial.clock),
-        };
+        }));
     }
     if let Ok(mut t) = info_txt.single_mut() {
         let best = trial.best.map(|b| format!("best {}", fmt_time(b))).unwrap_or_default();
-        t.0 = match trial.phase {
+        t.set_if_neq(Text::new(match trial.phase {
+            Phase::Running if trial.next == 0 => format!("drive through the green gate to start (green dot on the minimap)   {best}"),
             Phase::Running => format!("gate {}/{}   trap {:.0} km/h   {best}", trial.next, trial.gates.len(), trial.top_kmh),
             Phase::Finished(_) => format!("FINISHED   {best}   B to run again"),
             Phase::Idle => String::new(),
-        };
+        }));
     }
 }
 

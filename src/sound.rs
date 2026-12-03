@@ -287,10 +287,11 @@ impl Voice {
         let whir = ((self.starter * TAU).sin() + (self.starter * TAU * 2.0).sin() * 0.4) * 0.22;
         let starter = (whir + white * 0.02) * self.crank;
 
-        let mix = engine + turbo + blow + road + wind;
-        // Soft limit, so a crash of everything at once doesn't clip harshly. The engine mix
-        // fades in with `warm`; the starter bypasses it so cranking is heard at once.
-        ((mix * 1.8).tanh() * self.warm + starter).clamp(-1.0, 1.0) * self.volume
+        let mix = (engine + turbo + blow) * self.warm + road + wind;
+        // Soft limit, so a crash of everything at once doesn't clip harshly. The engine fades in
+        // with `warm`; road and wind do not (coasting with the engine off still sounds of the
+        // road), and the starter bypasses it so cranking is heard at once.
+        ((mix * 1.8).tanh() + starter).clamp(-1.0, 1.0) * self.volume
     }
 }
 

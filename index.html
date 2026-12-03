@@ -34,6 +34,22 @@
       window.addEventListener('pointerdown', unlock);
       window.addEventListener('keydown', unlock);
 
+      // A crash (wasm panic or a failed load) otherwise leaves a frozen picture or the loading
+      // screen: say so and offer a reload. Ignores errors from other scripts and extensions.
+      const crashed = (msg) => {
+        if (document.getElementById('crash') || !document.body) return;
+        const d = document.createElement('div');
+        d.id = 'crash';
+        d.style.cssText = 'position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:rgba(10,12,24,.88);color:#f3ece6;font:17px system-ui,sans-serif;text-align:center;padding:24px';
+        const p = document.createElement('p'); p.textContent = 'The game stopped: ' + String(msg).slice(0, 200);
+        const b = document.createElement('button'); b.textContent = 'Reload';
+        b.style.cssText = 'font:inherit;padding:10px 28px;border:2px solid #d22;border-radius:8px;background:#1b1f3b;color:#fff;cursor:pointer';
+        b.onclick = () => location.reload();
+        d.append(p, b); document.body.append(d);
+      };
+      window.addEventListener('error', (e) => { if (/wasm|gti-drive|unreachable|RuntimeError/i.test(`${e.message} ${e.filename}`)) crashed(e.message); });
+      window.addEventListener('unhandledrejection', (e) => { const m = String(e.reason && (e.reason.message || e.reason)); if (/wasm|WebAssembly|unreachable|RuntimeError|engine/i.test(m)) crashed(m); });
+
       // Loading screen progress: count the bytes of the engine (.wasm) and the local car model as
       // they stream in. Each response is passed on as a new Response over the same bytes, headers
       // kept, so WebAssembly.instantiateStreaming and Bevy's asset reader see no difference.
