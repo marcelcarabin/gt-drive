@@ -324,6 +324,14 @@ impl DeviceTrait for Device {
                         if *time_at_start_of_buffer > 0.001 && *time_at_start_of_buffer >= now {
                             *time_at_start_of_buffer
                         } else {
+                            // GTI Drive patch: count underruns in `window.__audioUnderruns` for tests.
+                            if *time_at_start_of_buffer > 0.001 {
+                                if let Some(w) = web_sys::window() {
+                                    let key = wasm_bindgen::JsValue::from_str("__audioUnderruns");
+                                    let n = js_sys::Reflect::get(&w, &key).ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                    let _ = js_sys::Reflect::set(&w, &key, &wasm_bindgen::JsValue::from_f64(n + 1.0));
+                                }
+                            }
                             // 25ms of time to fetch the first sample data, increase to avoid
                             // initial underruns.
                             now + 0.025
