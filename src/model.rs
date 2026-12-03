@@ -32,6 +32,10 @@ pub struct Body;
 #[derive(Component)]
 struct Procedural;
 
+/// The front lip fitted to the local model's bumper, shown when that model takes over.
+#[derive(Component)]
+struct ModelLip;
+
 /// The local test model's scene root.
 #[derive(Component)]
 struct LocalModel;
@@ -1122,10 +1126,18 @@ fn build_kit() -> Surf {
     s
 }
 
-/// The gloss-black front lip under the nose, as on the real car: always shown.
-fn build_splitter() -> Surf {
+/// The gloss-black front lip under the nose, as on the real car: always shown. A thin blade (2 cm)
+/// under the bumper's lower edge, sticking out ~5 cm, its ends swept back round the corners.
+/// `front` is the bumper's lower front edge on the centre line, `y` its height, `sweep` how far
+/// back the ends sit. Two fits: the local GLB's bumper and the code-built one.
+fn build_splitter(front: f32, y: f32, sweep: f32) -> Surf {
     let mut s = Surf::default();
-    s.add(blob(Vec3::new(0.12, 0.03, 0.80), 0.2).moved(Vec3::new(1.66, 0.11, 0.0)));
+    s.add(blob(Vec3::new(0.08, 0.009, 0.57), 0.15).moved(Vec3::new(front - 0.03, y - 0.009, 0.0)));
+    for side in [-1.0f32, 1.0] {
+        // Turned so the wing's outer end (|z| growing) runs back (-x).
+        let yaw = -(sweep / 0.26).atan() * side;
+        s.add(blob(Vec3::new(0.06, 0.009, 0.17), 0.15).turned(Quat::from_rotation_y(yaw)).moved(Vec3::new(front - 0.03 - sweep * 0.5, y - 0.009, 0.69 * side)));
+    }
     s
 }
 
@@ -1144,6 +1156,8 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
     let glass = mats.add(one_sided(StandardMaterial { reflectance: 0.6, alpha_mode: AlphaMode::Premultiplied, ..solid(Color::srgba(0.006, 0.009, 0.010, 0.74), 0.03, 0.0) }));
     let gloss = mats.add(one_sided(solid(Color::srgb(0.01, 0.01, 0.01), 0.22, 0.0)));
     let kit_mat = mats.add(solid(Color::srgb(0.012, 0.012, 0.013), 0.3, 0.0));
+    // The lip sits low and catches the ground's light: rougher and less reflective, so it reads black.
+    let lip_mat = mats.add(StandardMaterial { reflectance: 0.15, ..solid(Color::srgb(0.008, 0.008, 0.009), 0.5, 0.0) });
     let trim = mats.add(solid(Color::srgb(0.016, 0.016, 0.018), 0.65, 0.0));
     let comb = mats.add(StandardMaterial { base_color_texture: Some(HONEYCOMB), ..solid(Color::WHITE, 0.5, 0.0) });
     let red = mats.add(solid(Color::srgb(0.78, 0.015, 0.02), 0.35, 0.0));
@@ -1229,7 +1243,10 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
                     b.spawn((part, Procedural));
                 }
                 b.spawn((clear, Procedural));
-                b.spawn((Mesh3d(meshes.add(build_splitter().mesh())), MeshMaterial3d(kit_mat.clone()), Transform::default()));
+                // Front lip: one fitted to the code-built bumper, one to the local model's (shown
+                // when that model takes over).
+                b.spawn((Mesh3d(meshes.add(build_splitter(1.66, 0.15, 0.17).mesh())), MeshMaterial3d(lip_mat.clone()), Procedural, Transform::default()));
+                b.spawn((ModelLip, Mesh3d(meshes.add(build_splitter(1.76, 0.122, 0.17).mesh())), MeshMaterial3d(lip_mat.clone()), Visibility::Hidden, Transform::default()));
                 // Body kit, hidden until the garage turns it on.
                 b.spawn((crate::garage::BodyKit, Mesh3d(meshes.add(build_kit().mesh())), MeshMaterial3d(kit_mat.clone()), Visibility::Hidden, Transform::default()));
             });
@@ -1383,12 +1400,16 @@ fn local_model_ready(
     names: Query<&Name>,
     mats: Query<&GltfMaterialName>,
     procedural: Query<Entity, With<Procedural>>,
+    lips: Query<Entity, With<ModelLip>>,
     wheels: Query<(Entity, &Wheel, &Transform)>,
     car_mats: Option<Res<crate::garage::CarMats>>,
     rim_parts: Query<Entity, Or<(With<crate::garage::RimFace>, With<crate::garage::RimPocket>, With<crate::garage::RimBarrel>)>>,
 ) {
     let root = ready.entity;
     commands.entity(root).insert(Visibility::Inherited);
+    for e in &lips {
+        commands.entity(e).insert(Visibility::Inherited);
+    }
     for e in &procedural {
         commands.entity(e).insert(Visibility::Hidden);
     }
