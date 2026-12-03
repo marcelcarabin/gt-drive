@@ -10,6 +10,8 @@ mod weather;
 mod home;
 mod map;
 mod npc;
+#[cfg(target_arch = "wasm32")]
+mod perf;
 mod props;
 mod shops;
 mod sound;
@@ -155,6 +157,7 @@ fn main() {
             ..default()
         });
         app.add_systems(PostUpdate, widen_u16_indices.after(bevy::asset::AssetEventSystems));
+        perf::plugin(&mut app);
     }
     app.add_systems(Update, scale_scene_target);
     #[cfg(target_arch = "wasm32")]
