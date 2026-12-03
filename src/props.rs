@@ -600,8 +600,8 @@ fn front_wall(map: &Map, ring: &[Vec2], mid: Vec2) -> Option<(Vec2, Vec2, Vec2, 
 /// Where the front door or garage door of building `i` is: its place on the wall, which way
 /// it faces and whether it is a garage. This follows the dice rolls in world.rs's `house`
 /// and `outbuilding`; if those change, gates drift off their paths but nothing breaks.
-fn doorway(map: &Map, bl: &Building, i: usize) -> Option<(Vec2, Vec2, bool)> {
-    let mut dice = Dice { seed: hash(i as u64 ^ 0xB1D), n: 0 };
+fn doorway(map: &Map, bl: &Building) -> Option<(Vec2, Vec2, bool)> {
+    let mut dice = Dice { seed: hash(bl.id ^ 0xB1D), n: 0 };
     let c = centroid(&bl.ring);
     match use_of(bl) {
         Use::House => {
@@ -644,9 +644,8 @@ fn house_drives(map: &Map) -> Vec<Drive> {
     };
     map.buildings
         .iter()
-        .enumerate()
-        .filter_map(|(i, bl)| {
-            let (at, out, garage) = doorway(map, bl, i)?;
+        .filter_map(|bl| {
+            let (at, out, garage) = doorway(map, bl)?;
             let (near, _, road) = map.nearest_road(at + out * 4.0, 26.0)?;
             let to = near - at;
             if to.normalize_or_zero().dot(out) < 0.55 || to.length() > 24.0 {
@@ -682,14 +681,14 @@ struct Site<'a> {
 /// world.rs's garden trees and bushes (some it leaves out; keeping clear of all is harmless).
 fn garden_trees(map: &Map) -> Capsules {
     let mut out = Capsules::default();
-    for (i, b) in map.buildings.iter().enumerate() {
+    for b in &map.buildings {
         if signed_area(&b.ring).abs() < 48.0 {
             continue;
         }
         let c = (b.min + b.max) / 2.0;
         let reach = (b.max - b.min).max_element() / 2.0;
         for k in 0..4u64 {
-            let s = hash((i as u64) << 8 | k);
+            let s = hash(b.id << 8 | k);
             if hf(s) <= 0.36 {
                 out.spot(c + Vec2::from_angle(hf(s ^ 1) * TAU) * (reach + 2.2 + 8.0 * hf(s ^ 2)), 1.0);
             }
@@ -1120,7 +1119,7 @@ fn yards(site: &mut Site, tiles: &mut Tiles, balls: &Balls) -> [usize; 3] {
     let map = site.map;
     let mut taken = Capsules::default();
     let (mut trees, mut sheds, mut arbours) = (0, 0, 0);
-    for (i, bl) in map.buildings.iter().enumerate() {
+    for bl in &map.buildings {
         if use_of(bl) != Use::House {
             continue;
         }
@@ -1131,7 +1130,7 @@ fn yards(site: &mut Site, tiles: &mut Tiles, balls: &Balls) -> [usize; 3] {
         let edge = longest_edge(&bl.ring);
         let (mut has_shed, mut has_arbour) = (false, false);
         for k in 0..5u64 {
-            let s = hash(((i as u64) << 12) ^ k ^ 0x9A2D);
+            let s = hash((bl.id << 12) ^ k ^ 0x9A2D);
             let at = c + Vec2::from_angle(hf(s ^ 1) * TAU) * (reach + 1.4 + 9.0 * hf(s ^ 2));
             let pick = hf(s ^ 3);
             // What goes here, and how much room it needs.
@@ -2354,16 +2353,25 @@ fn verge_parking(site: &Site, tiles: &mut Tiles, cars: &mut CarPark) {
 
 // ---------------------------------------------------------------- build
 
+/// Inserted once the props exist (they are built a few frames after the world).
+#[derive(Resource)]
+pub struct PropsBuilt;
+
 pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     let started = bevy::platform::time::Instant::now();
     let mut map_res = map;
-    let map = &map_res.0;
+    // Props (poles, fences, yards, signs, parked cars) are for the villages only: the city and
+    // the open country between would cost far more geometry and draws than the web can carry.
+    let crop = map_res.0.crop(crate::map::in_detail_zone);
+    let map = &crop;
     let home = crate::proj(HOME_PLOT_LATLON.0, HOME_PLOT_LATLON.1);
+    info!("props build: start at {:.2?}", started.elapsed());
     let drives = house_drives(map);
     let mut paths = Capsules::default();
     for d in &drives {
         paths.add(d.at, d.end, d.width / 2.0);
     }
+    info!("props build: drives at {:.2?}", started.elapsed());
     let mut site = Site {
         map,
         streets: Streets::new(map),
@@ -2386,19 +2394,25 @@ pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: Res
         fine: ball(true),
     };
     // Things with a fixed place go first; the rest fits round them.
+    info!("props build: site at {:.2?}", started.elapsed());
     let stops = bus_stops(&mut site, &mut tiles);
     let villages = locality_signs(&mut site, &mut tiles);
     let humps = hump_signs(&mut site, &mut tiles);
     let names = street_name_signs(&mut site, &mut tiles);
     let give_way = give_way_signs(&mut site, &mut tiles);
+    info!("props build: signs at {:.2?}", started.elapsed());
     let (poles, lamps) = utility_poles(&mut site, &mut tiles);
+    info!("props build: poles at {:.2?}", started.elapsed());
     let (panels, gates) = fences(&mut site, &mut tiles, &balls);
+    info!("props build: fences at {:.2?}", started.elapsed());
     let [fruit, sheds, arbours] = yards(&mut site, &mut tiles, &balls);
+    info!("props build: yards at {:.2?}", started.elapsed());
     let mut cars = CarPark::default();
     driveway_parking(&site, &mut tiles, &mut cars);
     let on_drives = cars.cars.len();
     verge_parking(&site, &mut tiles, &mut cars);
 
+    info!("props build: parking at {:.2?}", started.elapsed());
     let matte = mats.add(StandardMaterial {
         base_color: Color::WHITE,
         perceptual_roughness: 0.9,
@@ -2477,6 +2491,7 @@ pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: Res
         map.add_obstacle(ring, 1.5);
     }
     commands.insert_resource(ParkedCars(cars.cars));
+    commands.insert_resource(PropsBuilt);
 }
 // ---------------------------------------------------------------- pictures
 

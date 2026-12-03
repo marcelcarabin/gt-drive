@@ -30,6 +30,7 @@ impl RoadKind {
     }
 }
 
+#[derive(Clone)]
 pub struct Road {
     pub kind: RoadKind,
     pub width: f32,
@@ -61,7 +62,11 @@ const CLEAR_ZONES: [(Vec2, Vec2); 2] = [
     (Vec2::new(5295.0, 1808.0), Vec2::new(5345.0, 1858.0)), // Carrefour Express lot
 ];
 
+#[derive(Clone)]
 pub struct Building {
+    /// Stable seed for the building's procedural look, from its outline (not its index, which
+    /// shifts whenever the map is cropped differently): world.rs and props.rs must agree on it.
+    pub id: u64,
     pub height: f32,
     pub kind: BuildingKind,
     pub ring: Vec<Vec2>,
@@ -90,11 +95,13 @@ impl LandKind {
     }
 }
 
+#[derive(Clone)]
 pub struct Land {
     pub kind: LandKind,
     pub ring: Vec<Vec2>,
 }
 
+#[derive(Clone)]
 pub struct Place {
     pub name: String,
     pub kind: String,
@@ -102,6 +109,7 @@ pub struct Place {
 }
 
 /// A speed hump from OpenStreetMap's traffic_calming nodes, laid across its road.
+#[derive(Clone)]
 pub struct Bump {
     pub pos: Vec2,
     /// Unit vector along the road.
@@ -239,7 +247,9 @@ impl Map {
                     ring.pop();
                 }
                 let (min, max) = bounds(&ring);
-                Building { height, kind, ring, min, max }
+                let q = |v: f32| (v * 10.0).round() as i64 as u64;
+                let id = (q(min.x) ^ q(min.y).rotate_left(21) ^ q(max.x).rotate_left(42) ^ q(max.y).rotate_left(11)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                Building { id, height, kind, ring, min, max }
             })
             .filter(|b| b.ring.len() >= 3)
             .collect::<Vec<_>>();
@@ -258,8 +268,8 @@ impl Map {
         let calming = (0..r.u32()).map(|_| (r.u8() == 0, Vec2::new(r.f32(), r.f32()))).collect::<Vec<_>>();
 
         for road in &mut roads {
-            // One-way carriageways keep their mapped width.
-            if !road.oneway {
+            // One-way carriageways and city streets keep their mapped width.
+            if !road.oneway && road.pts.iter().any(|p| in_village(*p)) {
                 road.width = road.width.min(village_width(road.kind));
             }
         }
@@ -274,6 +284,29 @@ impl Map {
             }
             !CLEAR_ZONES.iter().any(|&(lo, hi)| c.cmpge(lo).all() && c.cmple(hi).all())
         });
+        let mut map = Map::assemble(roads, buildings, water, rivers, land, trees, signals, places);
+        map.bumps = calming.into_iter().filter_map(|(table, p)| map.bump_at(p, table)).collect();
+        map
+    }
+
+    /// A map of only what `keep` says yes to (buildings by their middle, roads, water and land
+    /// if any point is kept), with its own grids. Props are built on the villages' crop.
+    pub fn crop(&self, keep: impl Fn(Vec2) -> bool) -> Map {
+        let any = |pts: &[Vec2]| pts.iter().any(|p| keep(*p));
+        let roads = self.roads.iter().filter(|r| any(&r.pts)).cloned().collect();
+        let buildings = self.buildings.iter().filter(|b| keep((b.min + b.max) * 0.5)).cloned().collect();
+        let water = self.water.iter().filter(|w| any(w)).cloned().collect();
+        let rivers = self.rivers.iter().filter(|(_, w)| any(w)).cloned().collect();
+        let land = self.land.iter().filter(|l| any(&l.ring)).cloned().collect();
+        let trees = self.trees.iter().copied().filter(|p| keep(*p)).collect();
+        let signals = self.signals.iter().copied().filter(|p| keep(*p)).collect();
+        let mut map = Map::assemble(roads, buildings, water, rivers, land, trees, signals, self.places.clone());
+        map.bumps = self.bumps.iter().filter(|b| keep(b.pos)).cloned().collect();
+        map
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(roads: Vec<Road>, buildings: Vec<Building>, water: Vec<Vec<Vec2>>, rivers: Vec<(f32, Vec<Vec2>)>, land: Vec<Land>, trees: Vec<Vec2>, signals: Vec<Vec2>, places: Vec<Place>) -> Map {
         let mut building_grid = Grid::default();
         for (i, b) in buildings.iter().enumerate() {
             building_grid.insert_box(i as u32, b.min, b.max);
@@ -302,15 +335,12 @@ impl Map {
                 water_grid.insert_box((i + water.len()) as u32, s[0].min(s[1]) - pad, s[0].max(s[1]) + pad);
             }
         }
-        let mut map = Map { roads, buildings, water, rivers, land, trees, signals, places, bumps: Vec::new(), min, max, building_grid, road_grid, water_grid };
-        map.bumps = calming.into_iter().filter_map(|(table, p)| map.bump_at(p, table)).collect();
-        map
+        Map { roads, buildings, water, rivers, land, trees, signals, places, bumps: Vec::new(), min, max, building_grid, road_grid, water_grid }
     }
 
-    /// Is `p` in a village rather than in the city? The map is cropped to Moșnița Veche and
-    /// its surroundings, so everywhere is.
-    pub fn is_village(&self, _p: Vec2) -> bool {
-        true
+    /// Is `p` in a village rather than in the city?
+    pub fn is_village(&self, p: Vec2) -> bool {
+        in_village(p)
     }
 
     /// Lays a speed hump across the paved road that passes through `p`.
@@ -341,7 +371,7 @@ impl Map {
         let (min, max) = bounds(&ring);
         let id = self.buildings.len() as u32;
         self.building_grid.insert_box(id, min, max);
-        self.buildings.push(Building { height, kind: BuildingKind::Other, ring, min, max });
+        self.buildings.push(Building { id: 0, height, kind: BuildingKind::Other, ring, min, max });
     }
 
     pub fn buildings_near(&self, p: Vec2) -> impl Iterator<Item = &Building> {
@@ -457,5 +487,43 @@ pub fn push_circle_out(c: Vec2, r: f32, ring: &[Vec2]) -> Option<(Vec2, Vec2)> {
     } else {
         None
     }
+}
+
+/// Built in full procedural detail (houses with windows and porches, yards, fences, poles,
+/// signs, parked cars): Moșnița Veche and the north of Moșnița Nouă, the game's home. South,
+/// west, north, east in degrees. Everywhere else (Timișoara, the other villages) gets plain
+/// roofed buildings and no props, so the 23 x 12 km map fits in the browser's memory: built
+/// all at once, full detail everywhere would need ~50M vertices, ~4 GB of wasm heap.
+const DETAIL_ZONES: [(f64, f64, f64, f64); 1] = [(45.715, 21.290, 45.760, 21.370)];
+
+/// The villages and their farmland: crop strips, hedges, river banks, woods and roadside
+/// verges are planted here (with a 300 m margin); elsewhere the meadow under the map shows.
+const VILLAGES: [(f64, f64, f64, f64); 4] = [
+    (45.715, 21.290, 45.760, 21.370), // Moșnița Veche
+    (45.700, 21.300, 45.725, 21.350), // Moșnița Nouă
+    (45.743, 21.366, 45.766, 21.398), // Bucovăț
+    (45.741, 21.404, 45.760, 21.435), // Bazoșu Nou
+];
+
+fn in_box(p: Vec2, zones: &[(f64, f64, f64, f64)], margin: f32) -> bool {
+    zones.iter().any(|&(s, w, n, e)| {
+        let (a, b) = (crate::proj(n, w) - margin, crate::proj(s, e) + margin);
+        p.x >= a.x && p.x <= b.x && p.y >= a.y && p.y <= b.y
+    })
+}
+
+/// Is `p` (map metres) where the world is built in full detail?
+pub fn in_detail_zone(p: Vec2) -> bool {
+    in_box(p, &DETAIL_ZONES, 0.0)
+}
+
+/// Is `p` in one of the villages or the farmland round it?
+pub fn in_country_zone(p: Vec2) -> bool {
+    in_box(p, &VILLAGES, 300.0)
+}
+
+/// Is `p` in one of the villages proper (no margin)?
+pub fn in_village(p: Vec2) -> bool {
+    in_box(p, &VILLAGES, 0.0)
 }
 

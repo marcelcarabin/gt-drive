@@ -35,6 +35,14 @@ fn land_y(k: LandKind) -> f32 {
     }
 }
 
+/// The wasm heap's size in MB (0 off the web), for the build logs.
+pub fn heap_mb() -> usize {
+    #[cfg(target_arch = "wasm32")]
+    return core::arch::wasm32::memory_size(0) * 64 / 1024;
+    #[cfg(not(target_arch = "wasm32"))]
+    0
+}
+
 fn srgb(r: u8, g: u8, b: u8) -> [f32; 4] {
     let c = Color::srgb_u8(r, g, b).to_linear();
     [c.red, c.green, c.blue, 1.0]
@@ -235,12 +243,22 @@ impl Builder {
         if self.idx.is_empty() {
             return None;
         }
+        // The builders grew by doubling: hand over exact-size buffers, or the slack (up to as
+        // much again) stays allocated until the GPU upload, and the big map runs out of memory.
+        let mut s = self;
+        for v in [&mut s.pos, &mut s.nrm] {
+            v.shrink_to_fit();
+        }
+        s.col.shrink_to_fit();
+        s.uv.shrink_to_fit();
+        s.idx.shrink_to_fit();
+        let me = s;
         let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.pos);
-        m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.nrm);
-        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.col);
-        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uv);
-        m.insert_indices(Indices::U32(self.idx));
+        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, me.pos);
+        m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, me.nrm);
+        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, me.col);
+        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, me.uv);
+        m.insert_indices(Indices::U32(me.idx));
         Some(m)
     }
 }
@@ -264,6 +282,8 @@ enum Layer {
     Tuft,
     /// Rendered walls and other solid parts of buildings.
     Wall,
+    /// City walls: render with a window every 3 m painted on (one texture, no window geometry).
+    Facade,
     Brick,
     /// Wooden or corrugated sheet walls.
     Boards,
@@ -291,7 +311,7 @@ impl Layer {
     }
 
     fn casts_shadow(self) -> bool {
-        matches!(self, Layer::Wall | Layer::Brick | Layer::Boards | Layer::Roof | Layer::Tree | Layer::Wood)
+        matches!(self, Layer::Wall | Layer::Facade | Layer::Brick | Layer::Boards | Layer::Roof | Layer::Tree | Layer::Wood)
     }
 }
 
@@ -389,7 +409,7 @@ impl Taken {
 
     fn new(map: &Map) -> Taken {
         let mut set = HashSet::new();
-        for b in &map.buildings {
+        for b in map.buildings.iter().filter(|b| in_country_zone(b.min)) {
             let (lo, hi) = ((b.min - 22.0) / Self::CELL, (b.max + 22.0) / Self::CELL);
             for y in lo.y.floor() as i32..=hi.y.floor() as i32 {
                 for x in lo.x.floor() as i32..=hi.x.floor() as i32 {
@@ -419,8 +439,26 @@ fn countryside(tiles: &mut Tiles, map: &Map, taken: &Taken) -> Vec<Planting> {
             (lo, hi, l)
         })
         .collect();
+    // Land polygons by 100 m cell, so "is anything mapped here" doesn't scan all of them.
+    const LC: f32 = 100.0;
+    let lcell = |p: Vec2| ((p.x / LC).floor() as i32, (p.y / LC).floor() as i32);
+    let mut land_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    for (i, (lo, hi, _)) in lands.iter().enumerate() {
+        let (a, b) = (lcell(*lo), lcell(*hi));
+        for y in a.1..=b.1 {
+            for x in a.0..=b.0 {
+                land_grid.entry((x, y)).or_default().push(i);
+            }
+        }
+    }
     let free = |p: Vec2| {
-        !taken.has(p) && !map.in_water(p) && !lands.iter().any(|(lo, hi, l)| p.cmpge(*lo).all() && p.cmple(*hi).all() && point_in_polygon(p, &l.ring))
+        in_country_zone(p)
+            && !taken.has(p)
+            && !map.in_water(p)
+            && !land_grid.get(&lcell(p)).is_some_and(|ids| ids.iter().any(|&i| {
+                let (lo, hi, l) = &lands[i];
+                p.cmpge(*lo).all() && p.cmple(*hi).all() && point_in_polygon(p, &l.ring)
+            }))
     };
     // The strips run with the lie of the village streets, roughly east-north-east.
     let u = Vec2::new(0.92, -0.39).normalize();
@@ -625,6 +663,29 @@ fn street(tiles: &mut Tiles, c: Vec2, r: &Road, piece: &[Vec2]) {
     let col = road_color(r);
     let y = road_y(r);
     let verge = srgb(112, 144, 64);
+    // Out of the villages (the city): plain strips, no ragged verges, shoulders, sleepers or
+    // patches. Those cost ~300 vertices a street, and the city has 22k of them.
+    if !in_country_zone(c) {
+        match r.kind {
+            Tram => {}
+            Rail => {
+                tiles.at(c, Layer::Gravel).strip(piece, r.width + 0.8, y, col);
+                let m = tiles.at(c, Layer::Mark);
+                for off in [-0.72, 0.72] {
+                    m.dashes(piece, off, 0.09, 1000.0, 1000.0, y + 0.07, srgb(150, 140, 132));
+                }
+            }
+            Path => tiles.at(c, Layer::Paving).strip(piece, r.width.min(2.2), y, col),
+            _ if r.dirt => tiles.at(c, Layer::Gravel).strip(piece, r.width, y, col),
+            _ => {
+                tiles.at(c, Layer::Road).strip(piece, r.width, y, col);
+                if matches!(r.kind, Motorway | Primary) {
+                    tiles.at(c, Layer::Mark).dashes(piece, 0.0, 0.13, 3.0, 9.0, layer::MARK, srgb(206, 206, 200));
+                }
+            }
+        }
+        return;
+    }
     match r.kind {
         Rail => {
             tiles.at(c, Layer::Gravel).ragged(piece, r.width + 0.8, 0.2, y, col, 0.1);
@@ -832,7 +893,7 @@ fn yard(tiles: &mut Tiles, map: &Map, bl: &Building, seed: u64) {
 
 /// Rows of headstones and crosses in cemeteries.
 fn graves(tiles: &mut Tiles, map: &Map) {
-    for l in map.land.iter().filter(|l| l.kind == LandKind::Cemetery) {
+    for l in map.land.iter().filter(|l| l.kind == LandKind::Cemetery && l.ring.iter().any(|p| in_country_zone(*p))) {
         let f = frame_of(&l.ring);
         let (u, v) = (f.u, f.u.perp());
         let mut y = -f.half.y;
@@ -1070,16 +1131,22 @@ fn planted_trees(map: &Map) -> Vec<Planting> {
         }
         // Big woods: full density near their edges would be wasted triangles further in.
         let spacing = if (max - min).x * (max - min).y > 6.0e5 { spacing * 1.5 } else { spacing };
+        // Woods and parks not touching a village (the city's, the Green Forest, Bazos forest) stand sparse
+        // and plain, to keep the geometry the web can hold.
+        let near = l.ring.iter().any(|p| in_country_zone(*p));
+        let spacing = if near { spacing } else { spacing * 8.0 };
         let mut y = min.y;
         while y < max.y {
             let mut x = min.x;
             while x < max.x {
                 seed += 1;
                 let p = Vec2::new(x + (hf(seed) - 0.5) * spacing * 0.9, y + (hf(seed ^ 77) - 0.5) * spacing * 0.9);
-                if hf(seed ^ 5) < fill && point_in_polygon(p, &l.ring) && !blocked(p, 1.8) {
+                // Out of the villages, only one tree in six of a wood that reaches them.
+                let thin = near && !in_village(p) && hf(seed ^ 6) > 0.17;
+                if !thin && hf(seed ^ 5) < fill && point_in_polygon(p, &l.ring) && !blocked(p, 1.8) {
                     let deep = l.kind == LandKind::Forest && map.nearest_road(p, 36.0).is_none() && !near_track(map, p);
                     let kind = match l.kind {
-                        _ if deep => Plant::Far,
+                        _ if deep || !in_country_zone(p) => Plant::Far,
                         LandKind::Orchard => Plant::Fruit,
                         LandKind::Forest if hf(seed ^ 8) < 0.2 => Plant::Bush,
                         _ if hf(seed ^ 9) < 0.08 => Plant::Poplar,
@@ -1093,9 +1160,11 @@ fn planted_trees(map: &Map) -> Vec<Planting> {
             y += spacing;
         }
     }
+    let from_land = out.len();
+    let far_land = out.iter().filter(|t| !in_country_zone(t.at)).count();
     // A few trees along the streets, back behind the fence line (w/2 + 3).
     for r in &map.roads {
-        if r.dirt && r.kind != RoadKind::Track || matches!(r.kind, RoadKind::Path | RoadKind::Rail | RoadKind::Tram) {
+        if r.dirt && r.kind != RoadKind::Track || matches!(r.kind, RoadKind::Path | RoadKind::Rail | RoadKind::Tram) || !r.pts.iter().any(|p| in_detail_zone(*p)) {
             continue;
         }
         let track = r.kind == RoadKind::Track;
@@ -1114,14 +1183,14 @@ fn planted_trees(map: &Map) -> Vec<Planting> {
         });
     }
     // Gardens: fruit trees and bushes in the yards, the odd spruce by the door.
-    for (i, b) in map.buildings.iter().enumerate() {
-        if footprint_of(b) < 48.0 {
+    for b in &map.buildings {
+        if footprint_of(b) < 48.0 || !in_detail_zone(b.min) {
             continue;
         }
         let c = (b.min + b.max) / 2.0;
         let reach = (b.max - b.min).max_element() / 2.0;
         for k in 0..4u64 {
-            let s = hash((i as u64) << 8 | k);
+            let s = hash(b.id << 8 | k);
             if hf(s) > 0.36 {
                 continue;
             }
@@ -1135,14 +1204,17 @@ fn planted_trees(map: &Map) -> Vec<Planting> {
             out.push(Planting { at, kind });
         }
     }
-    // Tree belts out beyond the map, so the plain ends in a wooded horizon.
+    let in_villages = out.len() - from_land;
+    // Tree belts out beyond the map, so the plain ends in a wooded horizon. (Two thin ones: the
+    // map is 70 km round now, and the fog hides all but the nearest.)
     let centre = (map.min + map.max) / 2.0;
     let half = (map.max - map.min) / 2.0;
-    for belt in 0..4u64 {
+    let before_belts = out.len();
+    for belt in 0..1u64 {
         let grow = 120.0 + belt as f32 * 330.0;
         let (w, h) = (half.x + grow, half.y + grow);
         let corners = [centre + Vec2::new(-w, -h), centre + Vec2::new(w, -h), centre + Vec2::new(w, h), centre + Vec2::new(-w, h), centre + Vec2::new(-w, -h)];
-        along_line(&corners, 9.0, |p, d, s| {
+        along_line(&corners, 13.0, |p, d, s| {
             // Gaps and clumps: whole stretches are missing.
             let stretch = noise((p.x / 5000.0).fract().abs(), (p.y / 5000.0).fract().abs(), 19, 400 + belt);
             if stretch > 0.4 {
@@ -1150,6 +1222,7 @@ fn planted_trees(map: &Map) -> Vec<Planting> {
             }
         });
     }
+    info!("trees: {from_land} in woods and parks ({far_land} out of the country zone), {in_villages} by streets and in gardens, {} in the belts", out.len() - before_belts);
     out
 }
 
@@ -1699,6 +1772,46 @@ fn use_of(bl: &Building, footprint: f32) -> Use {
     }
 }
 
+/// A building outside the villages (Timisoara): plain walls to its mapped height with painted
+/// windows, a hipped tiled roof on small simple ones and a flat roof on the rest. No doors,
+/// yards or details, so the whole city stays cheap enough to build and draw on the web.
+fn city_building(tiles: &mut Tiles, bl: &Building, seed: u64) {
+    let ring = &bl.ring;
+    let c = centroid(ring);
+    let mut dice = Dice::new(seed);
+    let footprint = signed_area(ring).abs();
+    // Garden sheds and garages are lost in a city view; leaving them out saves a fifth.
+    if footprint < 20.0 {
+        return;
+    }
+    let industrial = bl.kind == BuildingKind::Industrial;
+    let h = bl.height.clamp(2.6, 120.0) + dice.f() * 0.1;
+    let walls = walls_of(ring, dice.f() * 0.04);
+    let colour = if industrial { [srgb(188, 188, 182), srgb(166, 174, 180), srgb(196, 188, 170)][dice.index(3)] } else { pick(&RENDER, dice.seed >> 8) };
+    let windows = !industrial && bl.kind != BuildingKind::Shed && footprint >= 30.0 && h >= 2.8;
+    raise_walls(tiles, c, &walls, (0.0, h), colour, if industrial { Layer::Boards } else if windows { Layer::Facade } else { Layer::Wall });
+    let f = frame_of(ring);
+    if h < 9.0 && f.fill > 0.82 && ring.len() <= 10 && f.half.x < 20.0 && !industrial {
+        // A plain hipped roof: four faces, no ridge caps, fascias or gutters.
+        let (a, b) = (f.half.x + 0.3, f.half.y + 0.3);
+        let rise = (b * 0.55).clamp(0.5, 3.2);
+        let (mid, u, v) = (f.mid, f.u, f.u.perp());
+        let at = |x: f32, z: f32, y: f32| v3(mid + u * x + v * z, y);
+        let ridge = (a - b).max(0.0);
+        let (r0, r1) = (at(-ridge, 0.0, h + rise), at(ridge, 0.0, h + rise));
+        let e = h - 0.05;
+        let c = [at(-a, -b, e), at(a, -b, e), at(a, b, e), at(-a, b, e)];
+        let col = pick(&TILES, dice.seed >> 40);
+        let roof = tiles.at(mid, Layer::Roof);
+        roof_face(roof, [c[0], c[1], r1, r0], col);
+        roof_face(roof, [c[2], c[3], r0, r1], col);
+        roof_face(roof, [c[1], c[2], r1, r1], col);
+        roof_face(roof, [c[3], c[0], r0, r0], col);
+    } else {
+        tiles.at(c, Layer::Wall).flat_uv(ring, h, srgb(112, 108, 102), |p| [p.x / 4.0, p.y / 4.0]);
+    }
+}
+
 fn building(tiles: &mut Tiles, map: &Map, bl: &Building, seed: u64, doors: &mut Vec<Doorway>) {
     let footprint = signed_area(&bl.ring).abs();
     let mut dice = Dice::new(seed);
@@ -2193,6 +2306,32 @@ fn paving_texture() -> Image {
 }
 
 /// Plain render. Its corner texel is what doors and trims use.
+/// A city wall: render with one window per 3 m x 3 m repeat (frame, sill, dark glass with a
+/// lighter top), so blocks of flats read as storeys of windows without window geometry.
+fn facade_texture() -> Image {
+    tiled_texture(64, 64, |x, y| {
+        // Image rows run down; one repeat is one storey and one bay.
+        let (fx, fy) = (x as f32 / 64.0, 1.0 - y as f32 / 64.0);
+        let wall = grey(246.0 + grain(x, y, 67) * 10.0);
+        let (wx, wy) = ((0.28, 0.72), (0.33, 0.82));
+        let inside = fx > wx.0 && fx < wx.1 && fy > wy.0 && fy < wy.1;
+        let frame = fx > wx.0 - 0.03 && fx < wx.1 + 0.03 && fy > wy.0 - 0.03 && fy < wy.1 + 0.03;
+        let sill = fx > wx.0 - 0.05 && fx < wx.1 + 0.05 && fy > wy.0 - 0.07 && fy <= wy.0 - 0.03;
+        if inside {
+            // Glass: dark, a little brighter towards the top (sky reflection), a mullion.
+            let mull = (fx - 0.5).abs() < 0.012;
+            let v = if mull { 200.0 } else { 46.0 + (fy - wy.0) / (wy.1 - wy.0) * 30.0 };
+            [v * 0.92, v, v * 1.08]
+        } else if frame {
+            grey(232.0)
+        } else if sill {
+            grey(170.0)
+        } else {
+            wall
+        }
+    })
+}
+
 fn plaster_texture() -> Image {
     tiled_texture(64, 64, |x, y| grey(250.0 + grain(x, y, 61) * 10.0))
 }
@@ -2253,12 +2392,15 @@ pub struct WorldInfo {
 pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     let map = &map.0;
     let mut tiles = Tiles::default();
+    let clock = bevy::platform::time::Instant::now();
+    let lap = |what: &str, verts: usize| info!("world build: {what} at {:.2?}, {:.1}M vertices, heap {} MB", clock.elapsed(), verts as f64 / 1e6, heap_mb());
 
     // A wide meadow under everything.
     let pad = 2200.0;
     let base = base_ground(map.min - pad, map.max + pad);
     let taken = Taken::new(map);
     let hedges = countryside(&mut tiles, map, &taken);
+    lap("countryside", tiles.map.values().map(|b| b.pos.len()).sum::<usize>());
 
     for (i, l) in map.land.iter().enumerate() {
         // Mapped farmland is laid out in strips like the rest of the countryside.
@@ -2283,6 +2425,9 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         } else {
             tiles.at(c, Layer::Ground).ragged(pts, *w, 0.25, 0.082, srgb(70, 76, 42), 0.1);
         }
+        if !pts.iter().any(|p| in_country_zone(*p)) {
+            continue;
+        }
         let b = tiles.at(c, Layer::Tuft);
         along_line(pts, 1.7, |p, d, s| {
             for side in [-1.0f32, 1.0] {
@@ -2297,6 +2442,7 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         });
     }
 
+    lap("land+water", tiles.map.values().map(|b| b.pos.len()).sum::<usize>());
     for r in &map.roads {
         // Long roads are split so each piece lands in the tile it crosses.
         for (i, chunk) in r.pts.chunks(8).enumerate() {
@@ -2306,19 +2452,31 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
                 street(&mut tiles, piece[piece.len() / 2], r, piece);
             }
         }
-        roadside(&mut tiles, map, r);
+        if let (Some(i0), Some(i1)) = (r.pts.iter().position(|p| in_village(*p)), r.pts.iter().rposition(|p| in_village(*p))) {
+            // Verges, ditches and kerbs only along the stretch in the village.
+            if i0 == 0 && i1 + 1 == r.pts.len() {
+                roadside(&mut tiles, map, r);
+            } else if i1 > i0 {
+                roadside(&mut tiles, map, &Road { pts: r.pts[i0..=i1].to_vec(), ..r.clone() });
+            }
+        }
     }
     for b in &map.bumps {
         speed_bump(tiles.at(b.pos, Layer::Mark), b);
     }
 
+    lap("roads", tiles.map.values().map(|b| b.pos.len()).sum::<usize>());
     let mut doors = Vec::new();
-    for (i, bl) in map.buildings.iter().enumerate() {
+    for bl in &map.buildings {
         // The home plot's houses are built in home.rs.
         if in_home_zone(centroid(&bl.ring)) {
             continue;
         }
-        let seed = hash(i as u64 ^ 0xB1D);
+        let seed = hash(bl.id ^ 0xB1D);
+        if !in_detail_zone((bl.min + bl.max) * 0.5) {
+            city_building(&mut tiles, bl, seed);
+            continue;
+        }
         building(&mut tiles, map, bl, seed, &mut doors);
         if use_of(bl, footprint_of(bl)) == Use::House {
             yard(&mut tiles, map, bl, hash(seed ^ 0x9A6D));
@@ -2327,9 +2485,12 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
     for (i, d) in doors.iter().enumerate() {
         driveway(&mut tiles, map, d, hash(i as u64 ^ 0xD81));
     }
+    lap("buildings+drives", tiles.map.values().map(|b| b.pos.len()).sum::<usize>());
     graves(&mut tiles, map);
     let balls = Balls { coarse: ball(false), fine: ball(true) };
+    lap("graves", tiles.map.values().map(|b| b.pos.len()).sum::<usize>());
     let mut trees = planted_trees(map);
+    info!("world build: {} planted trees, {} hedge plants", trees.len(), hedges.len());
     trees.extend(hedges);
     for (i, t) in trees.iter().enumerate() {
         if in_home_zone(t.at) {
@@ -2341,6 +2502,7 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         traffic_light(&mut tiles, *p);
     }
 
+    lap("trees+signals", tiles.map.values().map(|b| b.pos.len()).sum::<usize>());
     let mut surface = |tex: Option<Image>, rough: f32, reflectance: f32| {
         let base_color_texture = tex.map(|t| images.add(t));
         mats.add(StandardMaterial { base_color: Color::WHITE, base_color_texture, perceptual_roughness: rough, reflectance, cull_mode: None, ..default() })
@@ -2357,6 +2519,7 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         (Layer::Mark, surface(None, 0.7, 0.5)),
         (Layer::Tuft, surface(None, 0.95, 0.15)),
         (Layer::Wall, surface(Some(plaster_texture()), 0.9, 0.3)),
+        (Layer::Facade, surface(Some(facade_texture()), 0.85, 0.35)),
         (Layer::Brick, surface(Some(brick_texture()), 0.9, 0.25)),
         (Layer::Boards, surface(Some(boards_texture()), 0.85, 0.3)),
         (Layer::Trim, plain.clone()),
@@ -2378,10 +2541,19 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         if !layer.casts_shadow() {
             e.insert(NotShadowCaster);
         }
+        // The map is 23 x 12 km: tiles past the fog (3.8 km) stop drawing on the web, where every
+        // mesh drawn costs CPU. Small things go sooner. (Reach is measured from the tile middle.)
+        #[cfg(target_arch = "wasm32")]
+        e.insert(crate::WebCull(match layer {
+            Layer::Tuft | Layer::Mark | Layer::Trim | Layer::Glass => 2200.0,
+            Layer::Tree | Layer::Wood => 5000.0,
+            _ => 7000.0,
+        }));
         let t = stats.entry(format!("{layer:?}")).or_insert((0usize, 0usize));
         t.0 += 1;
         t.1 += tris;
     }
+    info!("world: heap {} MB after meshes", heap_mb());
     info!("world: {count} tile meshes, (draws, triangles) per layer {stats:?}");
     commands.insert_resource(WorldInfo { tiles: count, trees: trees.len() });
 }
