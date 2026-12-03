@@ -228,7 +228,7 @@ fn apply(
     mut kit: Query<&mut Visibility, (With<BodyKit>, Without<Neon>, Without<GaragePanel>)>,
 ) {
     for mut v in &mut kit {
-        *v = if garage.kit { Visibility::Inherited } else { Visibility::Hidden };
+        v.set_if_neq(if garage.kit { Visibility::Inherited } else { Visibility::Hidden });
     }
     // Swap every wheel's rim face to the chosen alloy design.
     if let Some(rm) = &rim_meshes {
@@ -241,7 +241,7 @@ fn apply(
         }
     }
     if let Ok(mut v) = panel.single_mut() {
-        *v = if garage.open { Visibility::Inherited } else { Visibility::Hidden };
+        v.set_if_neq(if garage.open { Visibility::Inherited } else { Visibility::Hidden });
     }
     // The garage washes the car; out on the road the dirt builds back up (car.rs).
     let mut grime = 0.0;
@@ -253,39 +253,64 @@ fn apply(
         if std::env::var("GTI_GRIME").is_ok() {
             car.grime = 0.9;
         }
-        grime = car.grime;
+        // Quantised to 1/128 steps: the paint material only changes when the visible step does
+        // (grime creeps up every frame while driving, which re-prepared the material each frame).
+        grime = (car.grime * 128.0).round() / 128.0;
     }
+    // get_mut marks the asset changed and Bevy re-prepares the material + bind group, so only
+    // touch a material when the value really differs (this ran every frame before).
     if let Some(cm) = mats_res {
-        if let Some(mut m) = mats.get_mut(&cm.paint) {
-            let (_, r, g, b) = PAINTS[garage.paint];
-            let (_, metallic, rough) = FINISHES[garage.finish];
-            // Dirt darkens the colour towards brown, dulls the shine, kills metallic flake.
-            let clean = Color::srgb_u8(r, g, b).to_linear();
-            let dirt = Color::srgb(0.12, 0.10, 0.07).to_linear();
-            m.base_color = Color::from(clean * (1.0 - grime * 0.7) + dirt * (grime * 0.7));
-            m.metallic = metallic * (1.0 - grime * 0.8);
-            m.perceptual_roughness = (rough + grime * 0.5).min(1.0);
+        let (_, r, g, b) = PAINTS[garage.paint];
+        let (_, metallic, rough) = FINISHES[garage.finish];
+        // Dirt darkens the colour towards brown, dulls the shine, kills metallic flake.
+        let clean = Color::srgb_u8(r, g, b).to_linear();
+        let dirt = Color::srgb(0.12, 0.10, 0.07).to_linear();
+        let paint_col = Color::from(clean * (1.0 - grime * 0.7) + dirt * (grime * 0.7));
+        let paint_met = metallic * (1.0 - grime * 0.8);
+        let paint_rough = (rough + grime * 0.5).min(1.0);
+        if mats.get(&cm.paint).is_some_and(|m| m.base_color != paint_col || m.metallic != paint_met || m.perceptual_roughness != paint_rough) {
+            if let Some(mut m) = mats.get_mut(&cm.paint) {
+                m.base_color = paint_col;
+                m.metallic = paint_met;
+                m.perceptual_roughness = paint_rough;
+            }
         }
-        if let Some(mut m) = mats.get_mut(&cm.rims) {
-            let (_, r, g, b) = RIMS[garage.rim];
-            m.base_color = Color::srgb_u8(r, g, b);
+        let (_, r, g, b) = RIMS[garage.rim];
+        let rim_col = Color::srgb_u8(r, g, b);
+        if mats.get(&cm.rims).is_some_and(|m| m.base_color != rim_col) {
+            if let Some(mut m) = mats.get_mut(&cm.rims) {
+                m.base_color = rim_col;
+            }
         }
-        if let Some(mut m) = mats.get_mut(&cm.glass) {
-            m.base_color = Color::srgba(0.006, 0.009, 0.010, TINTS[garage.tint].1);
+        let glass_col = Color::srgba(0.006, 0.009, 0.010, TINTS[garage.tint].1);
+        if mats.get(&cm.glass).is_some_and(|m| m.base_color != glass_col) {
+            if let Some(mut m) = mats.get_mut(&cm.glass) {
+                m.base_color = glass_col;
+            }
         }
-        if let Some(mut m) = mats.get_mut(&cm.neon) {
-            let (_, r, g, b) = NEONS[garage.neon];
-            m.emissive = LinearRgba::rgb(r, g, b);
+        let (_, r, g, b) = NEONS[garage.neon];
+        let neon_col = LinearRgba::rgb(r, g, b);
+        if mats.get(&cm.neon).is_some_and(|m| m.emissive != neon_col) {
+            if let Some(mut m) = mats.get_mut(&cm.neon) {
+                m.emissive = neon_col;
+            }
         }
     }
     if let Ok(mut v) = neon.single_mut() {
-        *v = if garage.neon_on { Visibility::Inherited } else { Visibility::Hidden };
+        v.set_if_neq(if garage.neon_on { Visibility::Inherited } else { Visibility::Hidden });
     }
     if let Ok(mut car) = cars.single_mut() {
-        car.power = garage.power;
-        car.grip = garage.grip;
+        if car.power != garage.power {
+            car.power = garage.power;
+        }
+        if car.grip != garage.grip {
+            car.grip = garage.grip;
+        }
     }
     if let Ok(mut t) = tune.single_mut() {
-        t.0 = format!("Power {:.0}%   Grip {:.0}%", garage.power * 100.0, garage.grip * 100.0);
+        let txt = format!("Power {:.0}%   Grip {:.0}%", garage.power * 100.0, garage.grip * 100.0);
+        if t.0 != txt {
+            t.0 = txt;
+        }
     }
 }

@@ -82,10 +82,19 @@ fn apply(
     mut fog: Query<&mut DistanceFog>,
     sky: Query<&MeshMaterial3d<StandardMaterial>, With<Sky>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    mut last: Local<(f32, u32)>,
 ) {
     let dt = time.delta_secs().clamp(0.001, 0.05);
     night.now += (night.target - night.now) * (dt * 1.5).min(1.0);
     let n = night.now;
+    // Once the blend has settled nothing below changes; skip so lights, fog and the sky material
+    // are not marked changed (and re-extracted / re-prepared) every frame. Run the first frames
+    // unconditionally so late-spawned entities still get their values.
+    if last.1 >= 10 && last.0 == n {
+        return;
+    }
+    last.1 = last.1.saturating_add(1);
+    last.0 = n;
     let lerp = |a: Color, b: Color| {
         let (a, b) = (a.to_linear(), b.to_linear());
         Color::from(a * (1.0 - n) + b * n)

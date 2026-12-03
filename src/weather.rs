@@ -75,6 +75,7 @@ fn apply(
     cam: Query<&Transform, (With<Camera3d>, Without<RainDrop>)>,
     mut drops: Query<(&RainDrop, &mut Transform, &mut Visibility), (Without<Camera3d>, Without<RainVeil>)>,
     mut veil: Query<(&mut BackgroundColor, &mut Visibility), With<RainVeil>>,
+    mut last: Local<(f32, u32)>,
 ) {
     let dt = time.delta_secs().clamp(0.001, 0.05);
     w.now += (w.target - w.now) * (dt * 1.5).min(1.0);
@@ -107,9 +108,19 @@ fn apply(
         }
     }
 
+    // Dry and already hidden: nothing to move, recolour or show (skips ~all rain work every frame).
+    if n <= 0.02 && last.0 <= 0.02 && last.1 >= 3 {
+        return;
+    }
+    last.1 = last.1.saturating_add(1);
+    last.0 = n;
+
     // Drop opacity tracks the rain; fully hidden when dry so nothing renders.
-    if let Some(mut m) = mats.get_mut(&rain_mat.0) {
-        m.base_color = Color::srgba(0.80, 0.85, 0.92, 0.7 * n);
+    let rain_col = Color::srgba(0.80, 0.85, 0.92, 0.7 * n);
+    if mats.get(&rain_mat.0).is_some_and(|m| m.base_color != rain_col) {
+        if let Some(mut m) = mats.get_mut(&rain_mat.0) {
+            m.base_color = rain_col;
+        }
     }
     let show = if n > 0.02 { Visibility::Inherited } else { Visibility::Hidden };
 
