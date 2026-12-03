@@ -770,6 +770,13 @@ fn sky_colour(dir: Vec3) -> LinearRgba {
     c.mix(&LinearRgba::rgb(1.0, 0.97, 0.88), smooth(0.99990, 0.99996, near))
 }
 
+/// One sRGB byte to linear 0..1, by table: the world and home builders colour millions of
+/// vertices this way, and a powf per channel added up to a few hundred ms of startup.
+pub fn srgb_u8_to_linear(v: u8) -> f32 {
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| Color::srgb_u8(i as u8, 0, 0).to_linear().red))[v as usize]
+}
+
 /// Linear 0..1 to sRGB 0..1 by table (4096 steps: finer than the 8-bit output), instead of a powf
 /// per channel per pixel.
 fn linear_to_srgb(v: f32) -> f32 {

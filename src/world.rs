@@ -44,8 +44,8 @@ pub fn heap_mb() -> usize {
 }
 
 fn srgb(r: u8, g: u8, b: u8) -> [f32; 4] {
-    let c = Color::srgb_u8(r, g, b).to_linear();
-    [c.red, c.green, c.blue, 1.0]
+    let l = crate::srgb_u8_to_linear;
+    [l(r), l(g), l(b), 1.0]
 }
 
 fn shade(c: [f32; 4], k: f32) -> [f32; 4] {
