@@ -5,6 +5,8 @@ use crate::car::Car;
 use crate::Ui;
 use bevy::prelude::*;
 
+mod room;
+
 /// Material handles the garage recolours, inserted by the car's spawn.
 #[derive(Resource)]
 pub struct CarMats {
@@ -97,7 +99,8 @@ const PANEL: Color = Color::srgba(0.03, 0.04, 0.06, 0.92);
 const RED: Color = Color::srgb(0.86, 0.07, 0.10);
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Garage>().add_systems(Update, (toggle, click, apply).chain());
+    app.init_resource::<Garage>().add_systems(Startup, room::build).add_systems(Update, ((toggle, click, apply).chain(), room::update.after(toggle)))
+        .add_systems(PostUpdate, room::hide_world.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate));
 }
 
 pub fn build(mut commands: Commands, ui: Res<Ui>, mut garage: ResMut<Garage>) {
