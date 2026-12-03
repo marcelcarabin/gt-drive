@@ -721,10 +721,32 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
 
 /// The colour of the sky towards `dir`: haze at the horizon through pale blue to a deeper
 /// zenith, warm round the sun, with a thin layer of fair-weather cloud.
+/// The sky's fixed colours, converted to linear once (sky_colour runs per pixel of a 1.25 M-pixel
+/// texture, and each sRGB-to-linear conversion is three powf calls).
+struct SkyPalette {
+    horizon: LinearRgba,
+    middle: LinearRgba,
+    zenith: LinearRgba,
+    shade: LinearRgba,
+    bright: LinearRgba,
+    glow: LinearRgba,
+}
+
+fn sky_palette() -> &'static SkyPalette {
+    static PAL: std::sync::OnceLock<SkyPalette> = std::sync::OnceLock::new();
+    PAL.get_or_init(|| SkyPalette {
+        horizon: HORIZON.to_linear(),
+        middle: Color::srgb(0.55, 0.71, 0.89).to_linear(),
+        zenith: Color::srgb(0.23, 0.43, 0.74).to_linear(),
+        shade: Color::srgb(0.72, 0.74, 0.82).to_linear(),
+        bright: Color::srgb(1.0, 0.95, 0.87).to_linear(),
+        glow: Color::srgb(1.0, 0.83, 0.58).to_linear(),
+    })
+}
+
 fn sky_colour(dir: Vec3) -> LinearRgba {
-    let horizon = HORIZON.to_linear();
-    let middle = Color::srgb(0.55, 0.71, 0.89).to_linear();
-    let zenith = Color::srgb(0.23, 0.43, 0.74).to_linear();
+    let pal = sky_palette();
+    let (horizon, middle, zenith) = (pal.horizon, pal.middle, pal.zenith);
     let sun = SUN_DIR.normalize();
     let h = dir.y.clamp(0.0, 1.0).asin() / std::f32::consts::FRAC_PI_2;
     let mut c = if h < 0.22 { horizon.mix(&middle, (h / 0.22).powf(0.8)) } else { middle.mix(&zenith, ((h - 0.22) / 0.78).powf(0.7)) };
@@ -739,16 +761,21 @@ fn sky_colour(dir: Vec3) -> LinearRgba {
             // Thinner towards the sun means this side is lit.
             let towards = Vec2::new(sun.x, sun.z).normalize_or_zero() * 0.22;
             let lit = (0.6 + (clouds(at) - clouds(at + towards)) * 3.0).clamp(0.0, 1.0);
-            let shade = Color::srgb(0.72, 0.74, 0.82).to_linear();
-            let bright = Color::srgb(1.0, 0.95, 0.87).to_linear();
-            c = c.mix(&shade.mix(&bright, lit), density * fade * 0.88);
+            c = c.mix(&pal.shade.mix(&pal.bright, lit), density * fade * 0.88);
         }
     }
     let near = dir.dot(sun).max(0.0);
-    let glow = Color::srgb(1.0, 0.83, 0.58).to_linear();
-    c = c.mix(&glow, (near.powi(6) * 0.30 + near.powi(60) * 0.55).min(1.0));
+    c = c.mix(&pal.glow, (near.powi(6) * 0.30 + near.powi(60) * 0.55).min(1.0));
     // The sun itself.
     c.mix(&LinearRgba::rgb(1.0, 0.97, 0.88), smooth(0.99990, 0.99996, near))
+}
+
+/// Linear 0..1 to sRGB 0..1 by table (4096 steps: finer than the 8-bit output), instead of a powf
+/// per channel per pixel.
+fn linear_to_srgb(v: f32) -> f32 {
+    static LUT: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    let lut = LUT.get_or_init(|| (0..4096).map(|i| Srgba::from(LinearRgba::rgb(i as f32 / 4095.0, 0.0, 0.0)).red).collect());
+    lut[(v.clamp(0.0, 1.0) * 4095.0 + 0.5) as usize]
 }
 
 fn sky_texture() -> Image {
@@ -758,7 +785,8 @@ fn sky_texture() -> Image {
     let fill = |chunk: &mut [u8], y0: usize| {
         for (i, px) in chunk.chunks_exact_mut(4).enumerate() {
             let (x, y) = (i % w, y0 + i / w);
-            let c = Srgba::from(sky_colour(sky_dir((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32)));
+            let lin = sky_colour(sky_dir((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32));
+            let c = Srgba::new(linear_to_srgb(lin.red), linear_to_srgb(lin.green), linear_to_srgb(lin.blue), 1.0);
             // A speck of dither keeps the gradient from banding.
             let dither = ((x * 7919 + y * 6007) % 17) as f32 / 17.0 - 0.5;
             let byte = |v: f32| (v * 255.0 + dither + 0.5).clamp(0.0, 255.0) as u8;
