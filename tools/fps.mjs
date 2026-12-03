@@ -1,8 +1,21 @@
 // Headed fps check for the web build: node tools/fps.mjs [query] [shot.png]  (BASE=http://127.0.0.1:8080/ by default).
 // Waits for the game's gti-ready event, then measures 6 s idle and 6 s driving (W held) by rAF count + long tasks.
-// fpsr.mjs [query] [shot.png]: load game, wait for gti-ready + 4 s, measure idle 6 s and driving 6 s.
 import pw from '/Users/marcel/.nvm/versions/node/v22.23.2/lib/node_modules/playwright/index.js';
 const { chromium } = pw;
+import { mkdirSync, rmdirSync, statSync } from 'fs';
+
+// One measurement at a time across every checkout: parallel Chrome runs share the GPU and skew fps.
+const LOCK = '/tmp/gti-fps.lock';
+for (;;) {
+  try { mkdirSync(LOCK); break; } catch {
+    // A lock older than 5 minutes is left over from a crashed run.
+    try { if (Date.now() - statSync(LOCK).mtimeMs > 300000) { rmdirSync(LOCK); continue; } } catch {}
+    await new Promise(r => setTimeout(r, 2000));
+  }
+}
+const unlock = () => { try { rmdirSync(LOCK); } catch {} };
+process.on('exit', unlock);
+process.on('SIGINT', () => process.exit(130));
 const browser = await chromium.launch({ headless: false, args: ['--use-gl=angle', '--use-angle=' + (process.env.ANGLE || 'metal'), '--ignore-gpu-blocklist'] });
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 page.on('pageerror', e => console.log('[err]', e.message));
