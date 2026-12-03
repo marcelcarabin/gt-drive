@@ -16,8 +16,13 @@ for (;;) {
 const unlock = () => { try { rmdirSync(LOCK); } catch {} };
 process.on('exit', unlock);
 process.on('SIGINT', () => process.exit(130));
-const browser = await chromium.launch({ headless: false, args: ['--use-gl=angle', '--use-angle=' + (process.env.ANGLE || 'metal'), '--ignore-gpu-blocklist'] });
-const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+// HEADLESS=1: full Chromium in new headless mode (real GPU), no window, DPR 2. Reads ~5-6 fps HIGHER than
+// the headed window (no compositing): fine for A/B, but certify the >= 50 fps target headed. Not chrome-headless-shell,
+// which is CPU-capped near 28 fps.
+const headless = !!process.env.HEADLESS;
+const browser = await chromium.launch({ headless, channel: headless ? 'chromium' : undefined, args: ['--use-gl=angle', '--use-angle=' + (process.env.ANGLE || 'metal'), '--ignore-gpu-blocklist', '--enable-gpu'] });
+// Headless defaults to DPR 1; the real retina window is DPR 2 (4x the pixels), so match it.
+const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: headless ? 2 : undefined });
 page.on('pageerror', e => console.log('[err]', e.message));
 await page.addInitScript(() => {
   window.__lt = []; window.__ready = 0;
