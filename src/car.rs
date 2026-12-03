@@ -42,6 +42,8 @@ pub struct Controls {
     pub shift_down: bool,
     /// Pressed this frame: cranks a stopped engine, or shuts a running one off.
     pub ignition: bool,
+    /// Gas or brake pressed this frame: cranks a stopped engine (never shuts it off).
+    pub wake: bool,
 }
 
 #[derive(Component)]
@@ -172,8 +174,11 @@ impl Car {
                 self.shift_timer = 0.15;
             }
         }
-        // Ignition: the engine starts off. A press cranks it; it catches after a moment
+        // Ignition: the engine starts off. Enter (or the first W/S) cranks it; it catches after a moment
         // and idles. A press while running shuts it off. Off, it makes no drive and no idle.
+        if c.wake && !self.engine_on && self.crank <= 0.0 {
+            self.crank = 0.9;
+        }
         if c.ignition {
             if self.engine_on {
                 self.engine_on = false;

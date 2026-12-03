@@ -438,8 +438,8 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     commands
         .spawn((StartPrompt, Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Percent(50.0), margin: UiRect::new(Val::Px(-200.0), default(), Val::Px(-44.0), default()), width: Val::Px(400.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), padding: UiRect::axes(Val::Px(22.0), Val::Px(16.0)), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::all(Val::Px(12.0)), ..default() }, BackgroundColor(PANEL), BorderColor::all(GTI_RED)))
         .with_children(|p| {
-            p.spawn((Text::new("Press ENTER to start the engine"), tf(26.0), TextColor(Color::WHITE), shadow));
-            p.spawn((Text::new("then W to drive"), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.7)), shadow));
+            p.spawn((Text::new("Press W to start the engine and drive"), tf(26.0), TextColor(Color::WHITE), shadow));
+            p.spawn((Text::new("Enter starts or stops the engine"), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.7)), shadow));
         });
 
     // Minimap: a window onto the big map picture, north up.
@@ -789,6 +789,7 @@ fn controls(keys: &ButtonInput<KeyCode>) -> Controls {
         shift_up: keys.just_pressed(KeyCode::KeyE),
         shift_down: keys.just_pressed(KeyCode::KeyQ),
         ignition: keys.just_pressed(KeyCode::Enter),
+        wake: keys.any_just_pressed([KeyCode::KeyW, KeyCode::ArrowUp, KeyCode::KeyS, KeyCode::ArrowDown]),
     };
     if down(&[KeyCode::KeyA, KeyCode::ArrowLeft]) {
         c.steer -= 1.0;

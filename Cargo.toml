@@ -23,3 +23,8 @@ opt-level = 3
 [profile.release]
 opt-level = 3
 codegen-units = 4
+
+# cpal 0.17.3 with a deeper WebAudio queue (vendor/cpal/src/host/webaudio/mod.rs, "GTI Drive
+# patch"): the stock two-buffer queue underruns on any slow frame and the engine sound crackles.
+[patch.crates-io]
+cpal = { path = "vendor/cpal" }

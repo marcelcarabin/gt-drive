@@ -224,6 +224,34 @@
         stage.innerHTML = sky + layer(cl, 240) + layer(far, 90) + layer(mid, 24)
           + layer(fence, 2.6) + layer(road, 1.6) + `<div class="car">${car}</div>` + wheel(787) + wheel(1155);
 
+        // The real car, when a local render of the model exists (assets/local/splash-car.*, made by
+        // assets/local/tools/render): replaces the drawn car. A missing file comes back as the page
+        // (SPA fallback), which fails to parse, so the drawn car stays.
+        fetch('assets/local/splash-car.json').then(r => r.json()).then(j => {
+          const k = 142.2, rr = j.wheels.find(w => /RR/.test(w.name)), rf = j.wheels.find(w => /RF/.test(w.name));
+          const yc = 760 - j.wheel_r * k, X = z => 787 + (z - rr.z) * k, Y = y => yc - (y - rr.y) * k;
+          const tail = X(j.x0), nose = X(j.x1), hy = Y(0.55), ty = Y(0.73);
+          const img = new Image();
+          img.onload = () => {
+            stage.querySelector('.car').innerHTML = svg(1600, `<defs>
+              <linearGradient id="bm2" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff6dc" stop-opacity=".5"/><stop offset="1" stop-color="#fff6dc" stop-opacity="0"/></linearGradient>
+              <radialGradient id="gw2"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset=".3" stop-color="#fff1cc" stop-opacity=".45"/><stop offset="1" stop-color="#fff1cc" stop-opacity="0"/></radialGradient>
+              <radialGradient id="rg2"><stop offset="0" stop-color="#ff2a2a" stop-opacity=".7"/><stop offset="1" stop-color="#ff2a2a" stop-opacity="0"/></radialGradient>
+              <filter id="bl2"><feGaussianBlur stdDeviation="6"/></filter></defs>
+              <ellipse cx="${(tail + nose) / 2}" cy="763" rx="${(nose - tail) / 2 + 8}" ry="13" fill="#000" opacity=".6" filter="url(#bl2)"/>
+              <path d="M${nose - 20} ${hy - 6} L1800 ${hy - 70} L1800 ${hy + 120} L${nose - 20} ${hy + 10}Z" fill="url(#bm2)"/>
+              <image href="assets/local/splash-car.png" x="${tail}" y="${Y(j.y1)}" width="${nose - tail}" height="${(j.y1 - j.y0) * k}"/>
+              <circle cx="${nose - 22}" cy="${hy}" r="40" fill="url(#gw2)"/><circle cx="${tail + 12}" cy="${ty}" r="34" fill="url(#rg2)"/>`);
+            const d = 2 * j.wheel_r * k;
+            stage.querySelectorAll('.wheel').forEach((el, i) => {
+              const cx = i ? X(rf.z) : X(rr.z);
+              el.style.cssText = `left:${(cx - d / 2) / 16}%;top:${(yc - d / 2) / 9}%;width:${d / 16}%;height:${d / 9}%`;
+              el.innerHTML = '<img src="assets/local/splash-wheel.png" style="width:100%;height:100%;display:block">';
+            });
+          };
+          img.src = 'assets/local/splash-car.png';
+        }).catch(() => {});
+
         // Progress: engine download 0-70%, engine start 70-78%, world 78-82%, car model 82-97%, ready 100%.
         const L = window.gtiLoad, fill = root.querySelector('.fill'), what = root.querySelector('.what'), pct = root.querySelector('.pct');
         const mb = (b) => (b / 1048576).toFixed(1);
@@ -255,7 +283,7 @@
         }
         window.addEventListener('gti-ready', finish);
 
-        const tips = ['<b>Enter</b> starts the engine, <b>W</b> drives', '<b>K</b> opens the garage: paint, rims, body kit', '<b>C</b> changes the camera, <b>V</b> looks back',
+        const tips = ['<b>W</b> starts the engine and drives, <b>Enter</b> stops it', '<b>K</b> opens the garage: paint, rims, body kit', '<b>C</b> changes the camera, <b>V</b> looks back',
           '<b>M</b> shows the map, <b>1–9</b> jump to places', '<b>B</b> starts a time trial', '<b>L</b> switches day and night, <b>J</b> brings rain',
           '<b>T</b> for manual, shift with <b>Q</b> / <b>E</b>', '<b>R</b> puts you back on the road'];
         const tip = root.querySelector('.tip'); let ti = Math.floor(Math.random() * tips.length);
