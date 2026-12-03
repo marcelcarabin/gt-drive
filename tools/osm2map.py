@@ -228,6 +228,10 @@ def main():
         if not g or len(g) < 2:
             continue
         hw = t.get("highway")
+        # Streets being rebuilt are still there to drive on (Piata Traian's edges, for one).
+        # New trunk roads and motorways under construction are not built yet: leave them out.
+        if hw == "construction" and t.get("construction") not in ("motorway", "trunk", "motorway_link", "trunk_link"):
+            hw = t.get("construction")
         if hw in ROAD:
             kind, width = ROAD[hw]
             lanes = t.get("lanes", "")
