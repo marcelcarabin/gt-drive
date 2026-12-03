@@ -126,7 +126,8 @@ fn main() {
         // sound plays without pressing N. Muted only when taking a screenshot.
         .insert_resource(Muted(shot.is_some()))
         .init_resource::<Orbit>()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
+        // No .meta files: on the web a missing one comes back as the page's HTML and fails the load.
+        .add_plugins(DefaultPlugins.set(AssetPlugin { meta_check: bevy::asset::AssetMetaCheck::Never, ..default() }).set(WindowPlugin {
             primary_window: Some(Window {
                 title: "GTI Drive — Moșnița Veche".into(),
                 resolution: WindowResolution::new(1600, 1000),

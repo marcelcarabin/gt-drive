@@ -5,11 +5,13 @@
 
 use super::{Car, PrimitiveTopology, RenderAssetUsages, WHEEL_R};
 use bevy::asset::uuid_handle;
+use bevy::gltf::GltfMaterialName;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{EnvironmentMapLight, GeneratedEnvironmentMapLight, NotShadowCaster, NotShadowReceiver};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
+use bevy::world_serialization::{WorldAssetRoot, WorldInstanceReady};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 #[derive(Component)]
@@ -25,6 +27,14 @@ pub struct Hub {
 
 #[derive(Component)]
 pub struct Body;
+
+/// The code-built body and wheel parts, hidden when the local test model takes over.
+#[derive(Component)]
+struct Procedural;
+
+/// The local test model's scene root.
+#[derive(Component)]
+struct LocalModel;
 
 const AXLE_F: f32 = 1.02;
 const AXLE_R: f32 = -1.56;
@@ -44,7 +54,7 @@ const HONEYCOMB: Handle<Image> = uuid_handle!("6b1d5a52-2f0e-4a49-9a3e-7c50a4f3d
 const SKY_LIGHT: f32 = 8000.0;
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, (add_honeycomb, add_shadow)).add_systems(Update, add_reflections).add_systems(PostUpdate, orbit_camera.before(TransformSystems::Propagate));
+    app.add_systems(Startup, (add_honeycomb, add_shadow)).add_systems(Update, (add_reflections, load_local_model)).add_systems(PostUpdate, orbit_camera.before(TransformSystems::Propagate));
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -385,6 +395,7 @@ fn strokes(c: char) -> &'static [&'static [(f32, f32)]] {
         'M' => &[&[(0.0, 0.0), (0.0, 1.0), (0.5, 0.35), (1.0, 1.0), (1.0, 0.0)]],
         '8' => &[&[(0.5, 0.52), (0.15, 0.75), (0.5, 1.0), (0.85, 0.75), (0.5, 0.52), (0.05, 0.25), (0.5, 0.0), (0.95, 0.25), (0.5, 0.52)]],
         '5' => &[&[(0.9, 1.0), (0.15, 1.0), (0.1, 0.55), (0.6, 0.62), (0.95, 0.32), (0.6, 0.0), (0.05, 0.08)]],
+        '2' => &[&[(0.08, 0.80), (0.30, 0.98), (0.65, 1.0), (0.90, 0.82), (0.88, 0.58), (0.08, 0.0), (0.95, 0.0)]],
         '3' => &[&[(0.1, 0.9), (0.45, 1.0), (0.85, 0.85), (0.85, 0.62), (0.45, 0.52), (0.9, 0.38), (0.9, 0.12), (0.5, 0.0), (0.08, 0.1)]],
         'V' => &[&[(0.0, 1.0), (0.5, 0.0), (1.0, 1.0)]],
         _ => &[],
@@ -428,7 +439,7 @@ fn half_width(x: f32, v: f32) -> f32 {
     let w = if v <= 1.0 {
         curve(&[(0.0, 0.822), (0.06, 0.858), (0.16, 0.882), (0.30, 0.880), (0.5, 0.879), (0.75, 0.881), (0.9, 0.884), (1.0, 0.893)], v)
     } else {
-        curve(&[(1.0, 0.893), (1.2, 0.880), (1.6, 0.866), (1.85, 0.852), (2.0, 0.832)], v)
+        curve(&[(1.0, 0.893), (1.2, 0.878), (1.45, 0.850), (1.7, 0.805), (1.85, 0.772), (2.0, 0.755)], v)
     };
     // Slight flare over each wheel.
     let flare: f32 = [AXLE_F, AXLE_R].iter().map(|a| 0.007 * (-((x - a) / 0.36).powi(4)).exp()).sum();
@@ -535,25 +546,25 @@ fn lower_shell() -> Surf {
 fn greenhouse() -> Surf {
     // From the belt (0) to the roof edge (1): height share, half width, windscreen x, hatch x.
     let prof: [(f32, f32, f32, f32, f32); 8] = [
-        (0.0, 0.0, 0.822, 0.80, -2.195),
-        (0.2, 0.25, 0.801, 0.615, -2.126),
-        (0.4, 0.5, 0.768, 0.435, -2.054),
-        (0.6, 0.73, 0.728, 0.275, -1.982),
-        (0.75, 0.87, 0.698, 0.185, -1.930),
-        (0.86, 0.95, 0.671, 0.135, -1.892),
-        (0.94, 0.988, 0.640, 0.095, -1.852),
-        (1.0, 1.0, 0.598, 0.030, -1.79),
+        (0.0, 0.0, 0.752, 0.80, -2.195),
+        (0.2, 0.25, 0.722, 0.615, -2.126),
+        (0.4, 0.5, 0.672, 0.435, -2.054),
+        (0.6, 0.73, 0.607, 0.275, -1.982),
+        (0.75, 0.87, 0.583, 0.185, -1.930),
+        (0.86, 0.95, 0.572, 0.135, -1.892),
+        (0.94, 0.988, 0.560, 0.095, -1.852),
+        (1.0, 1.0, 0.540, 0.030, -1.79),
     ];
     let col = |k: usize, t: f32| {
         let pts: Vec<(f32, f32)> = prof.iter().map(|p| (p.0, [p.1, p.2, p.3, p.4][k])).collect();
         curve(&pts, t)
     };
-    let rail = |x: f32| curve(&[(-1.9, 1.335), (-1.6, 1.377), (-1.1, 1.421), (-0.75, 1.436), (-0.45, 1.434), (-0.15, 1.416), (0.06, 1.388)], x);
+    let rail = |x: f32| curve(&[(-1.9, 1.346), (-1.6, 1.398), (-1.3, 1.418), (-1.05, 1.430), (-0.70, 1.430), (-0.50, 1.419), (-0.30, 1.404), (-0.15, 1.386), (0.0, 1.356), (0.12, 1.323)], x);
     let n = 9;
     let rows: Vec<Vec<Vec3>> = (0..=n)
         .map(|r| {
             let t = r as f32 / n as f32;
-            let o = Outline { nose: col(2, t), tail: col(3, t), front: (0.34 - 0.17 * t, 3.0), rear: (0.36 - 0.12 * t, 3.4) };
+            let o = Outline { nose: col(2, t), tail: col(3, t), front: (0.34 - 0.17 * t, 3.0), rear: (0.40 - 0.12 * t, 3.4) };
             (0..=RING)
                 .map(|i| {
                     let (x, zk) = o.at(i);
@@ -573,7 +584,10 @@ fn greenhouse() -> Surf {
     let roof: Vec<Vec<Vec3>> = rows[n]
         .iter()
         .map(|e| {
-            let crown = 0.030 * (((e.x + 1.79) / 0.5).clamp(0.0, 1.0) * ((0.03 - e.x) / 0.65).clamp(0.0, 1.0)).sqrt();
+            // Hold the centreline up where the front rail now falls, so the header bows up instead
+            // of drooping, then add a gentler crown (less dome than before).
+            let lift = if e.x > -0.7 { 0.45 * (1.430 - e.y).max(0.0) } else { 0.0 };
+            let crown = lift + 0.042 * (((e.x + 1.79) / 0.5).clamp(0.0, 1.0) * ((0.03 - e.x) / 0.65).clamp(0.0, 1.0)).sqrt();
             (0..=across)
                 .map(|j| {
                     let u = j as f32 / across as f32;
@@ -799,16 +813,16 @@ fn build_body() -> Parts {
     }
     // The lid under the glass is the cabin floor, cut straight so its edge looks clean through the windscreen.
     let (mut skin, inner, _) = skin.carve(0, |c, n| c.y > 0.85 && n.y > 2.0 && c.x < 0.95 && c.x > -2.15, |q| q.x - 0.68);
-    let (outer, floor, _) = inner.carve(0, |_, _| true, |q| q.z.abs() - 0.765);
+    let (outer, floor, _) = inner.carve(0, |_, _| true, |q| q.z.abs() - 0.735);
     skin.add(outer);
     p.cabin.add(floor);
     p.paint.add(skin);
 
     // Side windows: a black surround, then the two panes, leaving the B-pillar between them.
     let side = |c: Vec3, n: Vec3| c.y > 0.9 && n.z.abs() > 1.2 && c.x > -1.75;
-    let frame = [(0.52, 0.962), (0.30, 1.105), (0.04, 1.282), (-0.16, 1.345), (-0.45, 1.370), (-0.80, 1.371), (-1.12, 1.357), (-1.27, 1.333), (-1.335, 1.278), (-1.372, 1.15), (-1.380, 1.058), (-0.5, 1.017)];
+    let frame = [(0.52, 0.962), (0.30, 1.071), (0.04, 1.233), (-0.16, 1.313), (-0.45, 1.358), (-0.80, 1.371), (-1.12, 1.357), (-1.27, 1.333), (-1.335, 1.278), (-1.372, 1.15), (-1.380, 1.058), (-0.5, 1.017)];
     let (shell, black, _) = top.clone().carve(0, side, |q| poly(Vec2::new(q.x, q.y), &frame, 0.014));
-    let pane = [(0.33, 0.984), (0.33, 1.024), (0.27, 1.066), (0.02, 1.257), (-0.17, 1.325), (-0.45, 1.351), (-0.80, 1.352), (-1.11, 1.339), (-1.245, 1.317), (-1.302, 1.268), (-1.336, 1.15), (-1.344, 1.073), (-0.5, 1.032)];
+    let pane = [(0.33, 0.984), (0.33, 1.024), (0.27, 1.038), (0.02, 1.214), (-0.17, 1.295), (-0.45, 1.340), (-0.80, 1.352), (-1.11, 1.339), (-1.245, 1.317), (-1.302, 1.268), (-1.336, 1.15), (-1.344, 1.073), (-0.5, 1.032)];
     // Only the curved rear end needs the finer cut.
     let glazing = |q: Vec3| poly(Vec2::new(q.x, q.y), &pane, 0.006);
     let (fore, aft, _) = black.carve(0, |_, _| true, |q| q.x + 1.0);
@@ -827,20 +841,20 @@ fn build_body() -> Parts {
     p.gloss.add(black);
     p.glass.add(panes);
     // Windscreen and hatch glass.
-    let (shell, screen, _) = shell.carve(0, |c, n| c.x > -0.5 && n.x > 0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.72, 0.90), (-0.585, 1.352), (0.585, 1.352), (0.72, 0.90)], 0.02));
+    let (shell, screen, _) = shell.carve(0, |c, n| c.x > -0.5 && n.x > 0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.655, 0.90), (-0.535, 1.322), (0.535, 1.322), (0.655, 0.90)], 0.02));
     // Black band round the edge of the windscreen.
-    let (band, screen, _) = screen.carve(0, |_, _| true, |q| poly(Vec2::new(q.z, q.y), &[(-0.685, 0.90), (-0.56, 1.330), (0.56, 1.330), (0.685, 0.90)], 0.0));
+    let (band, screen, _) = screen.carve(0, |_, _| true, |q| poly(Vec2::new(q.z, q.y), &[(-0.623, 0.90), (-0.512, 1.300), (0.512, 1.300), (0.623, 0.90)], 0.0));
     p.gloss.add(band);
     p.glass.add(screen);
-    let (shell, hatch, _) = shell.carve(0, |c, n| c.x < -1.72 && n.x < -0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.69, 1.060), (-0.58, 1.275), (0.58, 1.275), (0.69, 1.060)], 0.02));
+    let (shell, hatch, _) = shell.carve(0, |c, n| c.x < -1.72 && n.x < -0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.625, 1.060), (-0.525, 1.262), (0.525, 1.262), (0.625, 1.060)], 0.02));
     p.glass.add(hatch);
     p.paint.add(shell);
     // The inside of the pillars and roof: the same shape, cut coarsely, turned round and set in.
     let (lining, inner, _) = top.clone().carve(0, side, |q| poly(Vec2::new(q.x, q.y), &pane, 0.006));
     let (_, pillar, _) = inner.carve(0, |_, _| true, |q| q.x + 0.39);
     let (pillar, _, _) = pillar.carve(0, |_, _| true, |q| q.x + 0.51);
-    let (lining, _, _) = lining.carve(0, |c, n| c.x > -0.5 && n.x > 0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.685, 0.90), (-0.56, 1.330), (0.56, 1.330), (0.685, 0.90)], 0.0));
-    let (lining, _, _) = lining.carve(0, |c, n| c.x < -1.72 && n.x < -0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.69, 1.060), (-0.58, 1.275), (0.58, 1.275), (0.69, 1.060)], 0.02));
+    let (lining, _, _) = lining.carve(0, |c, n| c.x > -0.5 && n.x > 0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.623, 0.90), (-0.512, 1.300), (0.512, 1.300), (0.623, 0.90)], 0.0));
+    let (lining, _, _) = lining.carve(0, |c, n| c.x < -1.72 && n.x < -0.6, |q| poly(Vec2::new(q.z, q.y), &[(-0.625, 1.060), (-0.525, 1.262), (0.525, 1.262), (0.625, 1.060)], 0.02));
     p.lining.add(lining);
     p.lining.add(pillar);
     for t in &mut p.lining.0 {
@@ -858,8 +872,8 @@ fn build_body() -> Parts {
     let wing: Vec<Vec<Vec3>> = (0..=24)
         .map(|i| {
             let u = i as f32 / 12.0 - 1.0;
-            let z = (u * FRAC_PI_2).sin() * 0.585;
-            let end = (1.0 - (z / 0.585).abs().powi(6)).max(0.0);
+            let z = (u * FRAC_PI_2).sin() * 0.530;
+            let end = (1.0 - (z / 0.530).abs().powi(6)).max(0.0);
             let y = root(z);
             let under = rear.hit(Vec2::new(z, y - 0.095)).map_or(Vec3::new(-1.905, y - 0.095, z), |h| h.p + Vec3::X * 0.01);
             let tip = -1.935 - 0.035 * end;
@@ -891,7 +905,7 @@ fn build_body() -> Parts {
         let seal: Vec<Vec<Vec3>> = (0..=12)
             .map(|i| {
                 let x = 0.45 - 2.30 * i as f32 / 12.0;
-                [(-0.006, 0.835), (0.008, 0.827), (0.010, 0.808)].iter().map(|&(dy, z)| Vec3::new(x, shoulder(x) + dy, z * taper(x) * s)).collect()
+                [(-0.006, 0.760), (0.008, 0.752), (0.010, 0.733)].iter().map(|&(dy, z)| Vec3::new(x, shoulder(x) + dy, z * taper(x) * s)).collect()
             })
             .collect();
         let mut strip = Surf::default();
@@ -923,11 +937,11 @@ fn build_body() -> Parts {
         }
         // Mirrors: on the door's front corner at the foot of the A-pillar, close in. Body-colour cap
         // over a black lower half, a short black foot, glass facing back.
-        let at = Vec3::new(0.425, 1.040, 0.930 * s);
+        let at = Vec3::new(0.425, 1.040, 0.905 * s);
         let turn = Quat::from_rotation_y(0.18 * s);
         p.paint.add(blob(Vec3::new(0.072, 0.056, 0.102), 0.7).turned(turn).moved(at));
         p.gloss.add(blob(Vec3::new(0.069, 0.030, 0.098), 0.6).turned(turn).moved(at - Vec3::Y * 0.034));
-        p.gloss.add(blob(Vec3::new(0.040, 0.026, 0.060), 0.6).moved(Vec3::new(0.415, 1.004, 0.862 * s)));
+        p.gloss.add(blob(Vec3::new(0.040, 0.026, 0.060), 0.6).moved(Vec3::new(0.415, 1.004, 0.800 * s)));
         p.glass.add(blob(Vec3::new(0.006, 0.048, 0.086), 0.6).turned(turn).moved(at - Vec3::X * 0.069));
         // Clear indicator strip along the front of the cap.
         p.lens.add(blob(Vec3::new(0.02, 0.006, 0.080), 0.6).moved(at + Vec3::new(0.056, -0.004, 0.01 * s)));
@@ -969,7 +983,7 @@ fn build_body() -> Parts {
         sheet(&mut p.plate, -0.26, 0.26, 0.0);
         sheet(&mut p.blue, -0.26, -0.218, 0.0015);
         p.trim.add(blob(Vec3::new(0.005, 0.061, 0.266), 0.15).moved(at - n * 0.0065));
-        p.trim.add(text("TM 35 VIM", at + right * 0.02 + n * 0.002, right, n, 0.062, 0.012));
+        p.trim.add(text("TM 22 GTI", at + right * 0.02 + n * 0.002, right, n, 0.062, 0.012));
     }
     p
 }
@@ -1144,9 +1158,9 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
             root.spawn(neon);
             root.spawn((Body, Transform::default(), Visibility::default())).with_children(|b| {
                 for part in body {
-                    b.spawn(part);
+                    b.spawn((part, Procedural));
                 }
-                b.spawn(clear);
+                b.spawn((clear, Procedural));
                 // Body kit, hidden until the garage turns it on.
                 b.spawn((crate::garage::BodyKit, Mesh3d(meshes.add(build_kit().mesh())), MeshMaterial3d(kit_mat.clone()), Visibility::Hidden, Transform::default()));
             });
@@ -1157,7 +1171,7 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
                     let flip = if side < 0.0 { Quat::from_rotation_y(TAU / 2.0) } else { Quat::IDENTITY };
                     root.spawn((Wheel { front }, at, Visibility::default())).with_children(|w| {
                         for (i, part) in wheel.clone().into_iter().enumerate() {
-                            let mut e = w.spawn((part, Transform::from_rotation(flip)));
+                            let mut e = w.spawn((part, Procedural, Transform::from_rotation(flip)));
                             // Index 1 is the silver rim face; tag it so the garage can swap the alloy.
                             if i == 1 {
                                 e.insert(crate::garage::RimFace);
@@ -1165,9 +1179,9 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
                         }
                     });
                     root.spawn((Hub { front }, at, Visibility::default())).with_children(|h| {
-                        h.spawn((brake[0].clone(), Transform::from_rotation(flip)));
+                        h.spawn((brake[0].clone(), Procedural, Transform::from_rotation(flip)));
                         // Not flipped: the caliper sits behind the axle on both sides.
-                        h.spawn((brake[1].clone(), Transform::from_rotation(Quat::from_rotation_z(-0.35))));
+                        h.spawn((brake[1].clone(), Procedural, Transform::from_rotation(Quat::from_rotation_z(-0.35))));
                     });
                 }
             }
@@ -1200,6 +1214,90 @@ pub fn update_model(
         let amp = 0.016 * rough * (car.speed().abs() / 14.0).min(1.0);
         t.translation.y = jolt * amp;
         t.rotation = Quat::from_rotation_z(car.pitch + jolt * amp * 0.5) * Quat::from_rotation_x(car.roll + jolt * amp * 0.6);
+    }
+}
+
+// ---------------------------------------------------------------- local test model
+
+/// Where a local-only test model may sit, under `assets/`. It is git-ignored and never shipped:
+/// when the file is absent the load just fails and the code-built car stays.
+const LOCAL_MODEL: &str = "local/golf.glb";
+/// Model frame (y up, +z forward, +x left) to ours: turned a quarter about y, wheel centres on
+/// our axles (its wheel centre sits 0.174 m up, its axles straddle 0.0045 m behind its origin).
+const LOCAL_MODEL_AT: Vec3 = Vec3::new(-0.2655, WHEEL_R - 0.174, 0.0);
+
+/// Ask for the local model once the car's body exists; it stays hidden until it is ready.
+fn load_local_model(mut commands: Commands, assets: Res<AssetServer>, bodies: Query<Entity, Added<Body>>) {
+    for body in &bodies {
+        let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(LOCAL_MODEL));
+        commands.entity(body).with_children(|b| {
+            b.spawn((LocalModel, WorldAssetRoot(scene), Transform::from_translation(LOCAL_MODEL_AT).with_rotation(Quat::from_rotation_y(FRAC_PI_2)), Visibility::Hidden))
+                .observe(local_model_ready);
+        });
+    }
+}
+
+/// The model is in: show it, hide the code-built parts, give it our paint and rims (so the garage
+/// still recolours them), and move its wheels and discs onto our wheels so they spin and steer.
+#[allow(clippy::too_many_arguments)]
+fn local_model_ready(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    parents: Query<&ChildOf>,
+    transforms: Query<&Transform>,
+    names: Query<&Name>,
+    mats: Query<&GltfMaterialName>,
+    procedural: Query<Entity, With<Procedural>>,
+    wheels: Query<(Entity, &Wheel, &Transform)>,
+    car_mats: Option<Res<crate::garage::CarMats>>,
+) {
+    let root = ready.entity;
+    commands.entity(root).insert(Visibility::Inherited);
+    for e in &procedural {
+        commands.entity(e).insert(Visibility::Hidden);
+    }
+    let root_at = transforms.get(root).copied().unwrap_or_default();
+    // A node's place in the car frame: the scene root's transform times every transform below it.
+    let in_car = |mut e: Entity| {
+        let mut m = Mat4::IDENTITY;
+        while e != root {
+            m = transforms.get(e).map_or(Mat4::IDENTITY, |t| t.to_matrix()) * m;
+            let Ok(p) = parents.get(e) else { break };
+            e = p.parent();
+        }
+        root_at.to_matrix() * m
+    };
+    for e in children.iter_descendants(root) {
+        if let (Some(cm), Ok(name)) = (&car_mats, mats.get(e)) {
+            match name.0.as_str() {
+                "Paint" | "Paint_roof" => {
+                    commands.entity(e).insert(MeshMaterial3d(cm.paint.clone()));
+                }
+                "rims_black" => {
+                    commands.entity(e).insert(MeshMaterial3d(cm.rims.clone()));
+                }
+                "GlassMtl" | "GlassDarkMtl" => {
+                    commands.entity(e).insert(MeshMaterial3d(cm.glass.clone()));
+                }
+                _ => {}
+            }
+        }
+        let Ok(name) = names.get(e) else { continue };
+        let Some(corner) = name.as_str().strip_prefix("WHEEL_").or_else(|| name.as_str().strip_prefix("DISC_")) else { continue };
+        let (front, left) = match corner {
+            "LF" => (true, true),
+            "RF" => (true, false),
+            "LR" => (false, true),
+            "RR" => (false, false),
+            _ => continue,
+        };
+        let Some((wheel, _, at)) = wheels.iter().find(|(_, w, t)| w.front == front && (t.translation.z < 0.0) == left) else { continue };
+        // Its place relative to our (unturned) wheel, centred on our axle so it spins true.
+        let (scale, rotation, mut translation) = (Mat4::from_translation(at.translation).inverse() * in_car(e)).to_scale_rotation_translation();
+        translation.x = 0.0;
+        translation.y = 0.0;
+        commands.entity(e).insert((ChildOf(wheel), Transform { translation, rotation, scale }));
     }
 }
 

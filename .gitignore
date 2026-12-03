@@ -5,3 +5,7 @@
 __pycache__/
 
 /dist
+
+# Local-only test assets (third-party models; never commit or publish)
+/assets/local/*
+!/assets/local/.gitkeep
