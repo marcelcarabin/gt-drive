@@ -22,11 +22,11 @@ const DRAG: f32 = 0.438;
 /// Longitudinal grip of the driven wheels over `mu`: sets the launch, so 0-100 km/h.
 const TRACTION: f32 = 1.08;
 /// Lateral grip over `mu`. The front has less than the rear: mild understeer at the limit.
-const GRIP_FRONT: f32 = 0.98;
+const GRIP_FRONT: f32 = 1.04;
 const GRIP_REAR: f32 = 1.10;
 /// Cornering stiffness per axle, N per radian.
-const STIFF_FRONT: f32 = 95_000.0;
-const STIFF_REAR: f32 = 115_000.0;
+const STIFF_FRONT: f32 = 120_000.0;
+const STIFF_REAR: f32 = 130_000.0;
 /// Rear grip left while the handbrake locks the back wheels.
 const HANDBRAKE_GRIP: f32 = 0.45;
 /// Front wheel angle at parking speed, radians: ~28 deg, from a Mk6 Golf's 10.9 m turning circle.
@@ -253,7 +253,7 @@ impl Car {
         if self.gear >= 1 && vx < -0.2 && throttle > 0.1 {
             brake = brake.max(0.9);
         }
-        let brake_force = brake * 22_000.0 * mu + if c.handbrake { 3800.0 * mu } else { 0.0 };
+        let brake_force = brake * 30_000.0 * mu + if c.handbrake { 3800.0 * mu } else { 0.0 };
         let ax_est = ((drive - brake_force * vx.clamp(-1.0, 1.0)) / MASS).clamp(-mu * G, mu * G);
         let fz_f = (MASS * G * CG_REAR / wb - MASS * ax_est * 0.5 / wb).max(1500.0);
         let fz_r = (MASS * G * CG_FRONT / wb + MASS * ax_est * 0.5 / wb).max(1500.0);
@@ -350,18 +350,18 @@ impl Car {
         let speed = vx.hypot(vy);
         // Letting go (or reversing the wheel) centres quickly; winding on lock is gentler.
         let returning = input == 0.0 || input * self.wheel < 0.0;
-        let rate = if returning { 6.0 } else { 4.5 / (1.0 + speed / 50.0) };
+        let rate = if returning { 8.0 } else { 7.0 / (1.0 + speed / 80.0) };
         self.wheel += (input - self.wheel).clamp(-rate * dt, rate * dt);
         // Full lock asks for about what the tyres can give at this speed, plus a little slip.
         let wb = CG_FRONT + CG_REAR;
-        let mut lock = (wb * mu * G / speed.max(1.0).powi(2) + 0.05 / (1.0 + speed / 55.0)).min(FULL_LOCK);
+        let mut lock = (wb * mu * G / speed.max(1.0).powi(2) + 0.09 / (1.0 + speed / 55.0)).min(FULL_LOCK);
         // In a slide, allow enough opposite lock to catch it.
         if vx > 3.0 && vy * self.wheel > 0.0 {
             lock = (lock + (vy / vx).atan().abs()).min(FULL_LOCK);
         }
         // A soft centre: small movements of the wheel do less. Kept mild so turn-in stays sharp.
         let shaped = self.wheel * (0.8 + 0.2 * self.wheel.abs());
-        self.steer += (shaped * lock - self.steer).clamp(-5.0 * dt, 5.0 * dt);
+        self.steer += (shaped * lock - self.steer).clamp(-8.0 * dt, 8.0 * dt);
     }
 
     /// The automatic: revs to the limit at full throttle, short-shifts when cruising,
@@ -627,7 +627,7 @@ mod tests {
             dist += car.speed() * DT;
         }
         println!("100-0 km/h: {dist:.1} m");
-        assert!((18.0..=28.0).contains(&dist));
+        assert!((13.0..=21.0).contains(&dist));
         run(&mut car, &map, 1.0, Controls { brake: 1.0, ..default() });
         assert!(car.speed().abs() < 0.01);
     }
