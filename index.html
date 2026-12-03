@@ -136,10 +136,8 @@
           <rect y="600" width="1600" height="140" fill="url(#gr)"/>
           <rect y="734" width="1600" height="166" fill="url(#rd)"/><rect y="734" width="1600" height="3" fill="#6d5a64" opacity=".7"/>`);
 
-        // Clouds.
-        let cl = '';
-        for (let i = 0; i < 6; i++) { const x = rnd(0, 1450), y = rnd(120, 420), w = rnd(140, 320);
-          cl += `<ellipse cx="${x}" cy="${y}" rx="${w}" ry="${w * 0.09}" fill="#ffb48f" opacity="${rnd(0.12, 0.3)}"/><ellipse cx="${x + w * 0.3}" cy="${y - 8}" rx="${w * 0.55}" ry="${w * 0.07}" fill="#ffd3b0" opacity="${rnd(0.1, 0.22)}"/>`; }
+        // (The clouds are gone; their random draws stay so the village keeps its layout.)
+        for (let i = 0; i < 30; i++) rnd(0, 1);
 
         // Far village and hills on the horizon.
         let far = '<path d="M0 604 ';
@@ -221,7 +219,7 @@
           ${[0, 72, 144, 216, 288].map(a => `<g transform="rotate(${a})"><path d="M-3 -8 L-6 -33 L-1 -33 L0 -9Z M3 -8 L6 -33 L1 -33 L0 -9Z" fill="#a9afb8"/></g>`).join('')}
           <circle r="9" fill="#5d626b"/><circle r="4" fill="#2a2d33"/></svg></div>`;
 
-        stage.innerHTML = sky + layer(cl, 240) + layer(far, 90) + layer(mid, 24)
+        stage.innerHTML = sky + layer(far, 90) + layer(mid, 24)
           + layer(fence, 2.6) + layer(road, 1.6) + `<div class="car">${car}</div>` + wheel(787) + wheel(1155);
 
         // The real car, when a local render of the model exists (assets/local/splash-car.*, made by

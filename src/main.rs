@@ -143,6 +143,19 @@ fn main() {
         .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, daynight::plugin, garage::plugin, weather::plugin))
         .add_systems(Startup, (load_map, (world::build, home::build, props::build, shops::build, setup, sound::setup), (game::build, daynight::setup, garage::build)).chain())
         .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, mute_button, sound::update, shots, debug_car).chain());
+    // Web: every mesh gets its own index buffer. By default Bevy packs all index data into shared
+    // slabs, and ANGLE's Metal backend (Chrome on macOS) then keeps a converted copy of the slab
+    // per draw offset: the 354-part car model grew the GPU process from 4.7 to 13.8 GB and the game
+    // fell to ~1 fps (Chrome memory-infra dump, 2026-12-03). Own buffers must be 4-byte sized, so
+    // u16 index lists (odd lengths would be 2 bytes short) are widened to u32 first.
+    #[cfg(target_arch = "wasm32")]
+    {
+        app.sub_app_mut(bevy::render::RenderApp).insert_resource(bevy::render::mesh::allocator::MeshAllocatorSettings {
+            slab_allocator_settings: bevy::render::slab_allocator::SlabAllocatorSettings { large_threshold: 0, ..default() },
+            ..default()
+        });
+        app.add_systems(PostUpdate, widen_u16_indices.after(bevy::asset::AssetEventSystems));
+    }
     app.add_systems(Update, scale_scene_target);
     #[cfg(target_arch = "wasm32")]
     app.add_systems(Update, web_cull);
@@ -151,6 +164,20 @@ fn main() {
         app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));
     }
     app.run();
+}
+
+/// Web: turn u16 index lists into u32 before the mesh reaches the renderer (see `main`). Runs after
+/// this frame's asset events and before extraction, and edits untracked so no new event fires.
+#[cfg(target_arch = "wasm32")]
+fn widen_u16_indices(mut events: MessageReader<AssetEvent<Mesh>>, mut meshes: ResMut<Assets<Mesh>>) {
+    for ev in events.read() {
+        let (AssetEvent::Added { id } | AssetEvent::Modified { id }) = *ev else { continue };
+        let Some(mesh) = meshes.get_mut_untracked(id) else { continue };
+        if let Some(Indices::U16(v)) = mesh.indices() {
+            let wide: Vec<u32> = v.iter().map(|&i| i as u32).collect();
+            mesh.insert_indices(Indices::U32(wide));
+        }
+    }
 }
 
 fn load_map(mut commands: Commands) {

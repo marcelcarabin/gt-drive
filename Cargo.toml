@@ -24,6 +24,14 @@ opt-level = 3
 opt-level = 3
 codegen-units = 4
 
+# Fast edit-build loop for the web build: `trunk serve --cargo-profile web-dev` (no --release, so
+# trunk also skips wasm-opt). Same opt-level as release so fps stays representative; incremental
+# + more codegen units make rebuilds of our crate much quicker. Ship with `trunk build --release`.
+[profile.web-dev]
+inherits = "release"
+incremental = true
+codegen-units = 16
+
 # cpal 0.17.3 with a deeper WebAudio queue (vendor/cpal/src/host/webaudio/mod.rs, "GTI Drive
 # patch"): the stock two-buffer queue underruns on any slow frame and the engine sound crackles.
 [patch.crates-io]

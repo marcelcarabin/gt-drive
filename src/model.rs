@@ -1222,9 +1222,23 @@ pub fn update_model(
 /// Where a local-only test model may sit, under `assets/`. It is git-ignored and never shipped:
 /// when the file is absent the load just fails and the code-built car stays.
 #[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function gti_ready() { window.dispatchEvent(new Event('gti-ready')); }")]
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function gti_ready() { window.dispatchEvent(new Event('gti-ready')); }
+export function gti_param(k) { return new URLSearchParams(window.location.search).get(k) ?? ''; }")]
 extern "C" {
     fn gti_ready();
+    fn gti_param(key: &str) -> String;
+}
+
+/// A page URL query value (`?model=local/x.glb`), for trying things without a rebuild. Empty when
+/// absent, and always empty off the web.
+pub fn url_param(key: &str) -> String {
+    #[cfg(target_arch = "wasm32")]
+    return gti_param(key);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = key;
+        String::new()
+    }
 }
 
 /// Tell the page's loading screen the game is up: the car exists, the local model (if any) is
@@ -1251,7 +1265,13 @@ const LOCAL_MODEL_AT: Vec3 = Vec3::new(-0.2655, WHEEL_R - 0.174, 0.0);
 /// Ask for the local model once the car's body exists; it stays hidden until it is ready.
 fn load_local_model(mut commands: Commands, assets: Res<AssetServer>, bodies: Query<Entity, Added<Body>>) {
     for body in &bodies {
-        let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(LOCAL_MODEL));
+        // `?model=local/other.glb` tries another file; `?model=none` keeps the code-built car.
+        let path = url_param("model");
+        if path == "none" {
+            return;
+        }
+        let path = if path.is_empty() { LOCAL_MODEL.to_string() } else { path };
+        let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(path));
         commands.entity(body).with_children(|b| {
             b.spawn((LocalModel, WorldAssetRoot(scene), Transform::from_translation(LOCAL_MODEL_AT).with_rotation(Quat::from_rotation_y(FRAC_PI_2)), Visibility::Hidden))
                 .observe(local_model_ready);
@@ -1290,7 +1310,15 @@ fn local_model_ready(
         }
         root_at.to_matrix() * m
     };
+    // Only the big shapes cast the car's shadow: body, roof, glass and tyres give the same
+    // silhouette as all 354 parts, and the shadow pass over every part cost ~14 fps on the web.
+    // `?carshadow=0` turns it off entirely, `?carshadow=all` back on for every part.
+    let shadow = url_param("carshadow");
     for e in children.iter_descendants(root) {
+        let big = mats.get(e).is_ok_and(|m| matches!(m.0.as_str(), "Paint" | "Paint_roof" | "EXT_Tyre" | "GlassMtl" | "GlassDarkMtl" | "GlassInt"));
+        if shadow == "0" || (shadow != "all" && !big) {
+            commands.entity(e).insert(NotShadowCaster);
+        }
         if let (Some(cm), Ok(name)) = (&car_mats, mats.get(e)) {
             match name.0.as_str() {
                 "Paint" | "Paint_roof" => {

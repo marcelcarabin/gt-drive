@@ -29,8 +29,8 @@ const STIFF_FRONT: f32 = 95_000.0;
 const STIFF_REAR: f32 = 115_000.0;
 /// Rear grip left while the handbrake locks the back wheels.
 const HANDBRAKE_GRIP: f32 = 0.45;
-/// Front wheel angle at parking speed, radians.
-const FULL_LOCK: f32 = 0.60;
+/// Front wheel angle at parking speed, radians: ~28 deg, from a Mk6 Golf's 10.9 m turning circle.
+const FULL_LOCK: f32 = 0.49;
 
 #[derive(Default, Clone, Copy)]
 pub struct Controls {
@@ -350,7 +350,7 @@ impl Car {
         self.wheel += (input - self.wheel).clamp(-rate * dt, rate * dt);
         // Full lock asks for about what the tyres can give at this speed, plus a little slip.
         let wb = CG_FRONT + CG_REAR;
-        let mut lock = (wb * mu * G / speed.max(1.0).powi(2) + 0.085 / (1.0 + speed / 55.0)).min(FULL_LOCK);
+        let mut lock = (wb * mu * G / speed.max(1.0).powi(2) + 0.05 / (1.0 + speed / 55.0)).min(FULL_LOCK);
         // In a slide, allow enough opposite lock to catch it.
         if vx > 3.0 && vy * self.wheel > 0.0 {
             lock = (lock + (vy / vx).atan().abs()).min(FULL_LOCK);
