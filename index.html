@@ -39,11 +39,8 @@
       // kept, so WebAssembly.instantiateStreaming and Bevy's asset reader see no difference.
       window.gtiLoad = { engine: { loaded: 0, total: 0 }, car: { loaded: 0, total: 0 }, onchange: () => {} };
       const realFetch = window.fetch.bind(window);
-      window.fetch = async (input, init) => {
-        const url = typeof input === 'string' ? input : (input && input.url) || String(input);
-        const res = await realFetch(input, init);
-        const kind = /\.wasm($|\?)/.test(url) ? 'engine' : url.includes('local/golf.glb') ? 'car' : null;
-        if (!kind || !res.ok || !res.body) return res;
+      const track = (kind, res) => {
+        if (!res.ok || !res.body) return res;
         const t = window.gtiLoad[kind];
         t.total = +res.headers.get('content-length') || 0; t.started = true;
         const reader = res.body.getReader();
@@ -56,6 +53,23 @@
           cancel(r) { reader.cancel(r); },
         });
         return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+      };
+      // The car model is only asked for once the first frame is done (the world's upload to the
+      // GPU makes that frame seconds long), so fetch it now, alongside the engine, and hand Bevy
+      // these bytes when it asks. Only the default model; `?model=` loads as before.
+      const CAR = 'assets/local/golf.glb';
+      let carEarly = new URLSearchParams(location.search).get('model') ? null
+        : realFetch(CAR).then(res => track('car', res)).then(res => res.ok ? res.arrayBuffer().then(buf => ({ buf, headers: res.headers })) : null).catch(() => null);
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+        if (carEarly && url.includes('local/golf.glb')) {
+          const early = await carEarly;
+          carEarly = null;
+          if (early) return new Response(early.buf, { status: 200, headers: early.headers });
+        }
+        const res = await realFetch(input, init);
+        const kind = /\.wasm($|\?)/.test(url) ? 'engine' : url.includes('local/golf.glb') ? 'car' : null;
+        return kind ? track(kind, res) : res;
       };
     </script>
     <link data-trunk rel="rust" data-wasm-opt="2" data-bin="gti-drive" />

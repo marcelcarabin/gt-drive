@@ -10,3 +10,4 @@ __pycache__/
 /assets/local/*
 !/assets/local/.gitkeep
 /data/bak
+/dist-rel
