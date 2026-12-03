@@ -1108,7 +1108,8 @@ fn alloy_designs() -> Vec<(Surf, Surf)> {
     ]
 }
 
-/// The optional body kit: side skirts, a front splitter and a rear diffuser, all in gloss black.
+/// The optional body kit: side skirts and a rear diffuser, in gloss black. (The front splitter is
+/// always on: the real car has one.)
 /// One mesh, parented to the body and hidden until the garage turns it on.
 fn build_kit() -> Surf {
     let mut s = Surf::default();
@@ -1116,10 +1117,15 @@ fn build_kit() -> Surf {
     for z in [-0.86f32, 0.86] {
         s.add(blob(Vec3::new(1.15, 0.05, 0.05), 0.2).moved(Vec3::new(-0.35, 0.12, z)));
     }
-    // Front splitter: a wide thin lip under the nose.
-    s.add(blob(Vec3::new(0.12, 0.03, 0.80), 0.2).moved(Vec3::new(1.66, 0.11, 0.0)));
     // Rear diffuser: a deeper blade under the tail.
     s.add(blob(Vec3::new(0.14, 0.06, 0.62), 0.2).moved(Vec3::new(-2.12, 0.13, 0.0)));
+    s
+}
+
+/// The gloss-black front lip under the nose, as on the real car: always shown.
+fn build_splitter() -> Surf {
+    let mut s = Surf::default();
+    s.add(blob(Vec3::new(0.12, 0.03, 0.80), 0.2).moved(Vec3::new(1.66, 0.11, 0.0)));
     s
 }
 
@@ -1223,6 +1229,7 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
                     b.spawn((part, Procedural));
                 }
                 b.spawn((clear, Procedural));
+                b.spawn((Mesh3d(meshes.add(build_splitter().mesh())), MeshMaterial3d(kit_mat.clone()), Transform::default()));
                 // Body kit, hidden until the garage turns it on.
                 b.spawn((crate::garage::BodyKit, Mesh3d(meshes.add(build_kit().mesh())), MeshMaterial3d(kit_mat.clone()), Visibility::Hidden, Transform::default()));
             });
@@ -1291,7 +1298,7 @@ pub fn update_model(
 /// when the file is absent the load just fails and the code-built car stays.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function gti_ready() { window.dispatchEvent(new Event('gti-ready')); }
-export function gti_param(k) { return new URLSearchParams(window.location.search).get(k) ?? ''; }
+export function gti_param(k) { return new URLSearchParams(window.location.search).get(k) ?? (window.gtiDefaults && window.gtiDefaults[k]) ?? ''; }
 export function gti_car(t, x, z, heading, speed, steer, impact) { const c = window.__car; window.__car = { t, x, z, heading, speed, steer, impact, hits: (c ? c.hits : 0) + (impact > 0.5 ? 1 : 0), hardest: Math.max(c ? c.hardest : 0, impact) }; }")]
 extern "C" {
     fn gti_ready();
@@ -1313,8 +1320,9 @@ pub fn probe_car(time: Res<Time>, cars: Query<&crate::car::Car>, mut on: Local<O
     let _ = (time, c);
 }
 
-/// A page URL query value (`?model=local/x.glb`), for trying things without a rebuild. Empty when
-/// absent, and always empty off the web.
+/// A page URL query value (`?model=local/x.glb`), for trying things without a rebuild; else the
+/// page's `window.gtiDefaults[key]` (the published build sets `model: 'none'`). Empty when absent,
+/// and always empty off the web.
 pub fn url_param(key: &str) -> String {
     #[cfg(target_arch = "wasm32")]
     return gti_param(key);

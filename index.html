@@ -58,7 +58,9 @@
       // GPU makes that frame seconds long), so fetch it now, alongside the engine, and hand Bevy
       // these bytes when it asks. Only the default model; `?model=` loads as before.
       const CAR = 'assets/local/golf.glb';
-      let carEarly = new URLSearchParams(location.search).get('model') ? null
+      // A build without local assets (tools/pack_artifact.py) sets window.gtiDefaults = { model: 'none' }.
+      const noLocal = (window.gtiDefaults || {}).model === 'none';
+      let carEarly = new URLSearchParams(location.search).get('model') || noLocal ? null
         : realFetch(CAR).then(res => track('car', res)).then(res => res.ok ? res.arrayBuffer().then(buf => ({ buf, headers: res.headers })) : null).catch(() => null);
       window.fetch = async (input, init) => {
         const url = typeof input === 'string' ? input : (input && input.url) || String(input);
@@ -239,7 +241,7 @@
         // The real car, when a local render of the model exists (assets/local/splash-car.*, made by
         // assets/local/tools/render): replaces the drawn car. A missing file comes back as the page
         // (SPA fallback), which fails to parse, so the drawn car stays.
-        fetch('assets/local/splash-car.json').then(r => r.json()).then(j => {
+        ((window.gtiDefaults || {}).model === 'none' ? Promise.reject() : fetch('assets/local/splash-car.json')).then(r => r.json()).then(j => {
           const k = 142.2, rr = j.wheels.find(w => /RR/.test(w.name)), rf = j.wheels.find(w => /RF/.test(w.name));
           const yc = 760 - j.wheel_r * k, X = z => 787 + (z - rr.z) * k, Y = y => yc - (y - rr.y) * k;
           const tail = X(j.x0), nose = X(j.x1), hy = Y(0.55), ty = Y(0.73);

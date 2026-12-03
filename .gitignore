@@ -11,3 +11,4 @@ __pycache__/
 !/assets/local/.gitkeep
 /data/bak
 /dist-rel
+/dist-artifact
