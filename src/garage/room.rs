@@ -385,6 +385,7 @@ pub fn update(
     cars: Query<&Car>,
     mut room: Query<(&mut Transform, &mut Visibility), With<GarageRoom>>,
     mut ambient: ResMut<GlobalAmbientLight>,
+    mut sun: Query<&mut DirectionalLight>,
     mut was_open: Local<bool>,
     mut saved: Local<f32>,
 ) {
@@ -398,6 +399,12 @@ pub fn update(
             vis.set_if_neq(Visibility::Inherited);
             *was_open = true;
         }
+        // Indoors: no sun shadows (its cascade only threw shards of the car's shadow on the floor).
+        for mut l in &mut sun {
+            if l.shadow_maps_enabled {
+                l.shadow_maps_enabled = false;
+            }
+        }
         if ambient.brightness != AMBIENT_OPEN {
             *saved = ambient.brightness;
             ambient.brightness = AMBIENT_OPEN;
@@ -405,25 +412,29 @@ pub fn update(
     } else if *was_open {
         vis.set_if_neq(Visibility::Hidden);
         ambient.brightness = *saved;
+        for mut l in &mut sun {
+            l.shadow_maps_enabled = true;
+        }
         *was_open = false;
     }
 }
 
 /// While the garage is open, hides every big world mesh (ground, road and building tiles, prop tiles, the sky
 /// dome) whose bounds reach the room, so the village's fences and houses do not poke through the walls and
-/// their sun shadows do not fall into the room. Car parts, effects and the room itself are far smaller than
-/// 5 m so they stay. Runs in PostUpdate before visibility propagation, every frame while open, because the
+/// their sun shadows do not fall into the room. Small top-level meshes go too (road patches, verges and
+/// driveways poke up through the floor and catch the car's shadow); the car's parts are children and stay,
+/// and the effects (skid marks, flames) are under 0.6 m so they stay. Runs in PostUpdate before visibility propagation, every frame while open, because the
 /// props' web_cull rewrites its tiles' visibility each Update; `hidden` remembers what to give back on close
 /// (only entities that were showing, so web_cull's own culled tiles stay culled).
 pub fn hide_world(
     garage: Res<Garage>,
     room: Query<&Transform, With<GarageRoom>>,
-    mut meshes: Query<(Entity, &Aabb, &GlobalTransform, &mut Visibility), (With<Mesh3d>, Without<RoomPart>)>,
+    mut meshes: Query<(Entity, &Aabb, &GlobalTransform, &mut Visibility, Has<ChildOf>), (With<Mesh3d>, Without<RoomPart>)>,
     mut hidden: Local<Vec<Entity>>,
 ) {
     if !garage.open {
         for e in hidden.drain(..) {
-            if let Ok((_, _, _, mut v)) = meshes.get_mut(e) {
+            if let Ok((_, _, _, mut v, _)) = meshes.get_mut(e) {
                 v.set_if_neq(Visibility::Inherited);
             }
         }
@@ -431,9 +442,9 @@ pub fn hide_world(
     }
     let Ok(rt) = room.single() else { return };
     let c = rt.translation;
-    for (e, aabb, gt, mut v) in &mut meshes {
+    for (e, aabb, gt, mut v, child) in &mut meshes {
         let hl = aabb.half_extents.length() * gt.scale().max_element();
-        if hl < 5.0 || *v == Visibility::Hidden {
+        if hl < if child { 5.0 } else { 0.6 } || *v == Visibility::Hidden {
             continue;
         }
         if gt.transform_point(Vec3::from(aabb.center)).distance(c) < hl + 14.0 {

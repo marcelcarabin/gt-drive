@@ -949,6 +949,9 @@ fn drive(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, map: Res<MapRes>, ui:
     let c = if ui.show_map || garage.open { Controls::default() } else { scripted.controls(dt, &car).unwrap_or_else(|| controls(&keys)) };
     // The hardest knock of this frame, for the crash sound and the camera.
     car.impact = 0.0;
+    // In the garage the car stands still on its spot in the room (it would coast out otherwise);
+    // the engine keeps idling.
+    let parked = garage.open.then_some((car.pos, car.heading));
     // Small fixed steps keep the tyres stable.
     let n = (dt / 0.004).ceil().max(1.0) as usize;
     for i in 0..n {
@@ -958,6 +961,12 @@ fn drive(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, map: Res<MapRes>, ui:
             ci.shift_down = false;
         }
         car.step(dt / n as f32, ci, &map.0);
+    }
+    if let Some((pos, heading)) = parked {
+        car.pos = pos;
+        car.heading = heading;
+        car.vel = Vec2::ZERO;
+        car.yaw_rate = 0.0;
     }
 }
 

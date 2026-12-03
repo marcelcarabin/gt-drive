@@ -1198,9 +1198,10 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Asse
     let wheel = [(tyre, rubber), (bright, silver.clone()), (dark, wheel_black)].map(|(s, m)| (Mesh3d(meshes.add(s.mesh())), MeshMaterial3d(m)));
     let brake = [(disc, steel), (caliper, caliper_red)].map(|(s, m)| (Mesh3d(meshes.add(s.mesh())), MeshMaterial3d(m)));
 
-    // A soft dark patch where the body keeps the sky's light off the road.
+    // A soft dark patch where the body keeps the sky's light off the road. 2.5 cm up: the garage
+    // floor sits at 1.2 cm, and level with it the two fought and the patch showed as shards.
     let ground = mats.add(StandardMaterial { base_color_texture: Some(SHADOW), unlit: true, alpha_mode: AlphaMode::Blend, ..default() });
-    let patch = (Mesh3d(meshes.add(Plane3d::default().mesh().size(5.2, 2.9))), MeshMaterial3d(ground), NotShadowCaster, NotShadowReceiver, Transform::from_xyz(-0.2, 0.012, 0.0));
+    let patch = (Mesh3d(meshes.add(Plane3d::default().mesh().size(5.2, 2.9))), MeshMaterial3d(ground), NotShadowCaster, NotShadowReceiver, Transform::from_xyz(-0.2, 0.025, 0.0));
 
     // Neon underglow strip, hidden until the garage turns it on.
     let neon_mat = mats.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(0.0, 1.6, 2.4), ..default() });
