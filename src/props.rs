@@ -16,6 +16,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
 
+/// Tile edge in metres. Do not shrink it: at 220 m this world became ~5400 meshes and the web build fell from ~50 to ~17 fps (per-mesh CPU cost).
 const TILE: f32 = 800.0;
 /// How far a flat detail (lamp, plate, lettering) stands off the surface under it.
 const PROUD: f32 = 0.02;
@@ -2459,7 +2460,7 @@ pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: Res
         e.insert(VisibilityRange { start_margin: 0.0..0.0, end_margin: far..far, use_aabb: true });
         #[cfg(target_arch = "wasm32")]
         e.insert(crate::WebCull(far));
-        if matches!(layer, Layer::Wire | Layer::Small) {
+        if matches!(layer, Layer::Wire | Layer::Small | Layer::Fence | Layer::Leaf) {
             e.insert(NotShadowCaster);
         }
     }
