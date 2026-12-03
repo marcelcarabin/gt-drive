@@ -72,6 +72,8 @@ pub struct Building {
     pub ring: Vec<Vec2>,
     pub min: Vec2,
     pub max: Vec2,
+    /// A tree trunk or pole added by props (see add_plant_obstacle).
+    pub plant: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,7 +254,7 @@ impl Map {
                 let (min, max) = bounds(&ring);
                 let q = |v: f32| (v * 10.0).round() as i64 as u64;
                 let id = (q(min.x) ^ q(min.y).rotate_left(21) ^ q(max.x).rotate_left(42) ^ q(max.y).rotate_left(11)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                Building { id, height, kind, ring, min, max }
+                Building { id, height, kind, ring, min, max, plant: false }
             })
             .filter(|b| b.ring.len() >= 3)
             .collect::<Vec<_>>();
@@ -375,7 +377,16 @@ impl Map {
         let (min, max) = bounds(&ring);
         let id = self.buildings.len() as u32;
         self.building_grid.insert_box(id, min - Vec2::splat(OBSTACLE_PAD), max + Vec2::splat(OBSTACLE_PAD));
-        self.buildings.push(Building { id: 0, height, kind: BuildingKind::Other, ring, min, max });
+        self.buildings.push(Building { id: 0, height, kind: BuildingKind::Other, ring, min, max, plant: false });
+    }
+
+    /// A tree trunk or a pole: solid only while the "solid trees and poles" setting is on, and
+    /// never in the camera's way.
+    pub fn add_plant_obstacle(&mut self, ring: Vec<Vec2>, height: f32) {
+        self.add_obstacle(ring, height);
+        if let Some(b) = self.buildings.last_mut() {
+            b.plant = true;
+        }
     }
 
     pub fn buildings_near(&self, p: Vec2) -> impl Iterator<Item = &Building> {

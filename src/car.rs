@@ -12,6 +12,8 @@ const IZ: f32 = 2100.0;
 const CG_FRONT: f32 = 1.02;
 const CG_REAR: f32 = 1.56;
 const G: f32 = 9.81;
+/// Most the brakes can decelerate the car, in g, on full grip.
+const BRAKE_G: f32 = 1.5;
 pub const RATIOS: [f32; 6] = [3.357, 2.087, 1.469, 1.098, 0.882, 0.733];
 const REVERSE: f32 = 3.0;
 const FINAL: f32 = 3.65;
@@ -67,6 +69,9 @@ pub struct Car {
     rev_armed: bool,
     /// 0 dry, 1 full rain: wet roads hold a fifth less.
     pub wet: f32,
+    /// Settings: trunks and poles stop the car; brakes limited by tyre grip.
+    pub solid_trees: bool,
+    pub real_brakes: bool,
     pub wheel_spin: f32,
     pub pitch: f32,
     pub roll: f32,
@@ -107,6 +112,8 @@ impl Car {
             shift_timer: 0.0,
             rev_armed: true,
             wet: 0.0,
+            solid_trees: true,
+            real_brakes: true,
             wheel_spin: 0.0,
             pitch: 0.0,
             roll: 0.0,
@@ -269,7 +276,11 @@ impl Car {
         if self.gear >= 1 && vx < -0.2 && throttle > 0.1 {
             brake = brake.max(0.9);
         }
-        let brake_force = brake * 30_000.0 * mu + if c.handbrake { 3800.0 * mu } else { 0.0 };
+        // Strong pedal, but the tyres set the limit: about 1.5 g on dry asphalt (less on dirt,
+        // grass and in the rain), so a full stamp no longer stops faster than grip allows.
+        let brake_cap = mu * BRAKE_G * MASS * G * self.grip;
+        let pedal = brake * 30_000.0 * mu;
+        let brake_force = if self.real_brakes { pedal.min(brake_cap) } else { pedal } + if c.handbrake { 3800.0 * mu } else { 0.0 };
         let ax_est = ((drive - brake_force * vx.clamp(-1.0, 1.0)) / MASS).clamp(-mu * G, mu * G);
         let fz_f = (MASS * G * CG_REAR / wb - MASS * ax_est * 0.5 / wb).max(1500.0);
         let fz_r = (MASS * G * CG_FRONT / wb + MASS * ax_est * 0.5 / wb).max(1500.0);
@@ -296,8 +307,11 @@ impl Car {
         self.slip_rear = ar;
         // The front's grip is shared between driving and turning.
         let front_left = (1.0 - (drive / traction).powi(2)).max(0.0).sqrt().max(0.55);
-        let fy_f = tyre(af, STIFF_FRONT, mu * GRIP_FRONT * fz_f * front_left * self.grip);
-        let fy_r = tyre(ar, STIFF_REAR, mu * GRIP_REAR * fz_r * self.rear_grip * self.grip);
+        // Braking uses grip too (the friction circle): hard on the brakes, less left for turning,
+        // so braking into a bend runs a little wide instead of turning as if coasting.
+        let braking_left = if self.real_brakes { (1.0 - (brake_force / brake_cap.max(1.0) * 0.8).min(1.0).powi(2)).sqrt().max(0.6) } else { 1.0 };
+        let fy_f = tyre(af, STIFF_FRONT, mu * GRIP_FRONT * fz_f * front_left * braking_left * self.grip);
+        let fy_r = tyre(ar, STIFF_REAR, mu * GRIP_REAR * fz_r * self.rear_grip * braking_left * self.grip);
         self.slip = (af.abs().max(ar.abs()) - 0.11).max(0.0) * vx.abs().min(25.0) / 25.0 + wheelspin * 0.5;
 
         let drag = DRAG * vx * vx.abs() + rolling * vx.clamp(-1.0, 1.0);
@@ -405,6 +419,9 @@ impl Car {
             for off in [1.35, 0.0, -1.35] {
                 let c = self.pos + fwd * off;
                 for b in map.buildings_near(c) {
+                    if b.plant && !self.solid_trees {
+                        continue;
+                    }
                     if c.x < b.min.x - 1.0 || c.y < b.min.y - 1.0 || c.x > b.max.x + 1.0 || c.y > b.max.y + 1.0 {
                         continue;
                     }
@@ -646,7 +663,8 @@ mod tests {
             dist += car.speed() * DT;
         }
         println!("100-0 km/h: {dist:.1} m");
-        assert!((13.0..=21.0).contains(&dist));
+        // Capped at BRAKE_G (1.5 g) plus drag: about 25 m.
+        assert!((20.0..=30.0).contains(&dist));
         run(&mut car, &map, 1.0, Controls { brake: 1.0, ..default() });
         assert!(car.speed().abs() < 0.01);
     }

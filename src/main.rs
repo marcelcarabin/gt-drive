@@ -15,6 +15,7 @@ mod perf;
 mod props;
 mod shops;
 mod sound;
+mod settings;
 mod traffic;
 mod world;
 
@@ -141,9 +142,9 @@ fn main() {
             }),
             ..default()
         }))
-        // NPCs and traffic removed for now (user request 2026-12-02).
-        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, daynight::plugin, garage::plugin, weather::plugin))
-        .add_systems(Startup, (load_map, (world::build, home::build, shops::build, setup, sound::setup), (game::build, daynight::setup, garage::build)).chain())
+        // NPCs removed for now (user request 2026-12-02); traffic back on (2026-12-03).
+        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, traffic::plugin, daynight::plugin, garage::plugin, weather::plugin, settings::plugin))
+        .add_systems(Startup, (load_map, (world::build, home::build, shops::build, setup, sound::setup, traffic::setup), (game::build, daynight::setup, garage::build)).chain())
         // Props are built a few frames later, once the world's meshes have gone to the GPU and
         // left the wasm heap: building both in one frame ran the browser out of memory.
         .add_systems(Update, props::build.run_if(third_frame))
@@ -585,7 +586,7 @@ const MINI: f32 = 260.0;
 const MINI_METRES_PER_PX: f32 = 2.2;
 /// Width kept clear on the left of the big map for the list of places.
 const BIG_SIDE: f32 = 360.0;
-const HELP: &str = "W or Enter starts the engine · Enter stops it · W/S gas, brake · A/D steer · Space handbrake\ndrag mouse to look · C camera · V look back · M map · [ ] minimap zoom · 1-9 places · 0 home · G set home\nT manual (Q/E shift) · R back on road · B time trial · K garage · L day/night · J rain · N mute · F full screen · H help";
+const HELP: &str = "W or Enter starts the engine · Enter stops it · W/S gas, brake · A/D steer · Space handbrake\ndrag mouse to look · C camera · V look back · M map · [ ] minimap zoom · 1-9 places · 0 home · G set home\nT manual (Q/E shift) · R back on road · B time trial · K garage · L day/night · J rain · N mute · F full screen · O settings · H help";
 /// How long the help stays up at the start, seconds.
 const HELP_SECONDS: f32 = 8.0;
 
@@ -982,11 +983,14 @@ impl Scripted {
     }
 }
 
-fn drive(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, map: Res<MapRes>, ui: Res<Ui>, garage: Res<garage::Garage>, weather: Option<Res<weather::Weather>>, mut cars: Query<&mut Car>, mut scripted: Local<Scripted>) {
+#[allow(clippy::too_many_arguments)]
+fn drive(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, map: Res<MapRes>, ui: Res<Ui>, garage: Res<garage::Garage>, settings: Res<settings::Settings>, weather: Option<Res<weather::Weather>>, mut cars: Query<&mut Car>, mut scripted: Local<Scripted>) {
     let Ok(mut car) = cars.single_mut() else { return };
     car.wet = weather.map_or(0.0, |w| w.now);
+    car.solid_trees = settings.solid_trees;
+    car.real_brakes = settings.real_brakes;
     let dt = time.delta_secs().min(0.05);
-    let c = if ui.show_map || garage.open { Controls::default() } else { scripted.controls(dt, &car).unwrap_or_else(|| controls(&keys)) };
+    let c = if ui.show_map || garage.open || settings.open { Controls::default() } else { scripted.controls(dt, &car).unwrap_or_else(|| controls(&keys)) };
     // The hardest knock of this frame, for the crash sound and the camera.
     car.impact = 0.0;
     // In the garage the car stands still on its spot in the room (it would coast out otherwise);
@@ -1022,6 +1026,9 @@ fn clear_fraction(map: &Map, from: Vec3, to: Vec3) -> f32 {
     let mut clear = 1.0f32;
     for i in 0..=samples {
         for building in map.buildings_near(a + ray * (i as f32 / samples as f32)) {
+            if building.plant {
+                continue;
+            }
             if building.min.x > a.x.max(b.x) || building.max.x < a.x.min(b.x) || building.min.y > a.y.max(b.y) || building.max.y < a.y.min(b.y) {
                 continue;
             }
@@ -1492,7 +1499,8 @@ fn big_map(
     }
 }
 
-fn keys(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, map: Res<MapRes>, garage: Res<garage::Garage>, mut cars: Query<&mut Car>, mut muted: ResMut<Muted>, mut windows: Query<&mut Window>) {
+#[allow(clippy::too_many_arguments)]
+fn keys(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, map: Res<MapRes>, garage: Res<garage::Garage>, settings: Res<settings::Settings>, mut cars: Query<&mut Car>, mut muted: ResMut<Muted>, mut windows: Query<&mut Window>) {
     ui.frame += 1;
     // Controls stay on screen at all times (user request); H still toggles them by hand.
     let Ok(mut car) = cars.single_mut() else { return };
@@ -1506,7 +1514,7 @@ fn keys(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, ma
     }
     // The garage has its own keys (K/Esc, A/D spin): the driving ones wait until it closes, so a
     // stray G cannot overwrite home and 1-9 cannot teleport the car out of the room.
-    if garage.open {
+    if garage.open || settings.open {
         return;
     }
     if keys.just_pressed(KeyCode::KeyM) {

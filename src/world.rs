@@ -2383,6 +2383,10 @@ fn leaf_texture() -> Image {
     })
 }
 
+/// Where the planted trees stand and how thick their trunks are (half width, m).
+#[derive(Resource)]
+pub struct TreeTrunks(pub Vec<(Vec2, f32)>);
+
 #[derive(Resource)]
 pub struct WorldInfo {
     pub tiles: usize,
@@ -2498,6 +2502,19 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         }
         plant(&mut tiles, &balls, t, hash(i as u64 ^ 0x7EE));
     }
+    // Trunks are solid; props::build adds them to the map (obstacles must come after the
+    // buildings are drawn). Bushes and the far, one-mass trees stay soft.
+    let trunks = trees
+        .iter()
+        .filter(|t| !in_home_zone(t.at))
+        .filter_map(|t| match t.kind {
+            Plant::Round | Plant::Spruce => Some((t.at, 0.28)),
+            Plant::Poplar => Some((t.at, 0.24)),
+            Plant::Fruit => Some((t.at, 0.14)),
+            Plant::Bush | Plant::Far => None,
+        })
+        .collect();
+    commands.insert_resource(TreeTrunks(trunks));
     for p in &map.signals {
         traffic_light(&mut tiles, *p);
     }

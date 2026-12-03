@@ -287,7 +287,12 @@ impl Voice {
         let whir = ((self.starter * TAU).sin() + (self.starter * TAU * 2.0).sin() * 0.4) * 0.22;
         let starter = (whir + white * 0.02) * self.crank;
 
-        let mix = (engine + turbo + blow) * self.warm + road + wind;
+        // ---- tyres: a scrub when they slide or the brakes bite hard. A third of the old level
+        // (removed once as too loud), fading in with speed so a slow turn stays quiet.
+        let scrub_amt = ((self.slip - 0.15) * 2.0).clamp(0.0, 1.0) * (v / 8.0).min(1.0);
+        let scrub = self.squeal.run(white) * scrub_amt * 0.7;
+
+        let mix = (engine + turbo + blow) * self.warm + road + wind + scrub;
         // Soft limit, so a crash of everything at once doesn't clip harshly. The engine fades in
         // with `warm`; road and wind do not (coasting with the engine off still sounds of the
         // road), and the starter bypasses it so cranking is heard at once.
@@ -437,7 +442,8 @@ pub fn setup(mut commands: Commands, mut synths: ResMut<Assets<CarSynth>>, mut s
     });
 }
 
-pub fn update(mut commands: Commands, cars: Query<&Car>, link: Res<Link>, crash: Res<Crash>, ign: Res<Ignition>, muted: Res<crate::Muted>, time: Res<Time>, mut last_crash: Local<f32>, mut was_on: Local<Option<bool>>) {
+#[allow(clippy::too_many_arguments)]
+pub fn update(mut commands: Commands, cars: Query<&Car>, link: Res<Link>, crash: Res<Crash>, ign: Res<Ignition>, muted: Res<crate::Muted>, settings: Option<Res<crate::settings::Settings>>, time: Res<Time>, mut last_crash: Local<f32>, mut was_on: Local<Option<bool>>) {
     let Ok(car) = cars.single() else { return };
     let p = &link.0;
     // Ring the one-shot start/stop as the engine flips on or off. Skip the first frame so the
@@ -453,7 +459,9 @@ pub fn update(mut commands: Commands, cars: Query<&Car>, link: Res<Link>, crash:
     Params::set(&p.rpm, car.rpm);
     Params::set(&p.throttle, car.throttle);
     Params::set(&p.speed, car.speed());
-    Params::set(&p.slip, car.slip);
+    // Sliding, or the hard-braking scrub the skid marks show.
+    let squeal = settings.is_none_or(|s| s.squeal);
+    Params::set(&p.slip, if squeal { car.slip.max((car.skid - 0.3).max(0.0) * 0.5) } else { 0.0 });
     Params::set(&p.volume, if muted.0 { 0.0 } else { 0.8 });
     Params::set(&p.crank, if car.crank > 0.0 { 1.0 } else { 0.0 });
     Params::set(&p.running, if car.engine_on { 1.0 } else { 0.0 });

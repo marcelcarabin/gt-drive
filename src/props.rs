@@ -717,7 +717,7 @@ const POLE_H: f32 = 9.0;
 
 /// Concrete poles along one side of the village streets, three wires sagging between them,
 /// a lamp on every other one and now and then a cable dropping to a house.
-fn utility_poles(site: &mut Site, tiles: &mut Tiles) -> (usize, usize) {
+fn utility_poles(site: &mut Site, tiles: &mut Tiles) -> (usize, usize, Vec<Vec2>) {
     let map = site.map;
     let concrete = srgb(172, 168, 158);
     let steel = srgb(112, 114, 116);
@@ -826,10 +826,10 @@ fn utility_poles(site: &mut Site, tiles: &mut Tiles) -> (usize, usize) {
             last = Some((p, right));
         }
     }
-    for p in placed {
-        site.keep.spot(p, 0.3);
+    for p in &placed {
+        site.keep.spot(*p, 0.3);
     }
-    (count, lamps)
+    (count, lamps, placed)
 }
 
 // ---------------------------------------------------------------- plants
@@ -2359,7 +2359,7 @@ fn verge_parking(site: &Site, tiles: &mut Tiles, cars: &mut CarPark) {
 #[derive(Resource)]
 pub struct PropsBuilt;
 
-pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+pub fn build(mut commands: Commands, trunks: Option<Res<crate::world::TreeTrunks>>, map: ResMut<crate::MapRes>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     let started = bevy::platform::time::Instant::now();
     let mut map_res = map;
     // Props (poles, fences, yards, signs, parked cars) are for the villages only: the city and
@@ -2403,7 +2403,7 @@ pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: Res
     let names = street_name_signs(&mut site, &mut tiles);
     let give_way = give_way_signs(&mut site, &mut tiles);
     info!("props build: signs at {:.2?}", started.elapsed());
-    let (poles, lamps) = utility_poles(&mut site, &mut tiles);
+    let (poles, lamps, pole_spots) = utility_poles(&mut site, &mut tiles);
     info!("props build: poles at {:.2?}", started.elapsed());
     let mut walls = Vec::new();
     let (panels, gates) = fences(&mut site, &mut tiles, &balls, &mut walls);
@@ -2499,6 +2499,18 @@ pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: Res
         let side = (b - a).normalize_or_zero().perp() * 0.12;
         map.add_obstacle(vec![a + side, b + side, b - side, a - side], 1.5);
     }
+    // Tree trunks and utility poles are solid too: a small square each.
+    let square = |p: Vec2, h: f32| vec![p + Vec2::new(h, h), p + Vec2::new(-h, h), p + Vec2::new(-h, -h), p + Vec2::new(h, -h)];
+    let trunk_count = trunks.as_ref().map_or(0, |t| t.0.len());
+    for &(p, half) in trunks.iter().flat_map(|t| t.0.iter()) {
+        map.add_plant_obstacle(square(p, half), 3.0);
+    }
+    // Not on the home plot: its own scene stands there (and hides what props drew).
+    let pole_spots: Vec<Vec2> = pole_spots.into_iter().filter(|p| !crate::home::in_home_zone(*p)).collect();
+    for &p in &pole_spots {
+        map.add_plant_obstacle(square(p, 0.14), POLE_H);
+    }
+    info!("props: {trunk_count} tree trunks and {} poles made solid", pole_spots.len());
     commands.insert_resource(ParkedCars(cars.cars));
     commands.insert_resource(PropsBuilt);
 }
