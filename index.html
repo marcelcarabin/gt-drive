@@ -47,8 +47,19 @@
         b.onclick = () => location.reload();
         d.append(p, b); document.body.append(d);
       };
-      window.addEventListener('error', (e) => { if (/wasm|gti-drive|unreachable|RuntimeError/i.test(`${e.message} ${e.filename}`)) crashed(e.message); });
-      window.addEventListener('unhandledrejection', (e) => { const m = String(e.reason && (e.reason.message || e.reason)); if (/wasm|WebAssembly|unreachable|RuntimeError|engine/i.test(m)) crashed(m); });
+      // Every error is also kept for the loading screen, which shows the first one while it is up
+      // (in a host whose console nobody can see, that is the only clue).
+      window.gtiErrors = [];
+      const seen = (m) => { window.gtiErrors.push(String(m).slice(0, 300)); };
+      window.addEventListener('error', (e) => {
+        if (e.target && e.target !== window && (e.target.src || e.target.href)) { seen(`could not load ${e.target.src || e.target.href}`); return; }
+        seen(e.message || e.error);
+        if (/wasm|WebAssembly|gti-drive|unreachable|RuntimeError/i.test(`${e.message} ${e.filename}`)) crashed(e.message);
+      }, true);
+      window.addEventListener('unhandledrejection', (e) => {
+        const m = String(e.reason && (e.reason.message || e.reason)); seen(m);
+        if (/wasm|WebAssembly|unreachable|RuntimeError|engine/i.test(m)) crashed(m);
+      });
 
       // Loading screen progress: count the bytes of the engine (.wasm) and the local car model as
       // they stream in. Each response is passed on as a new Response over the same bytes, headers
@@ -294,9 +305,13 @@
           if (ready) { p = 1; s = 'Ready'; }
           else if (L.car.started) { p = 0.82 + 0.15 * frac(L.car, 45e6); s = L.car.done ? 'Polishing the paint…' : `Loading the car · ${mb(L.car.loaded)} / ${mb(L.car.total)} MB`; }
           else if (canvas) { p = 0.8; s = 'Building Moșnița Veche…'; }
-          else if (L.engine.done) { p = 0.74; s = 'Starting the engine…'; }
+          else if (L.engine.done) { p = 0.74; s = L.stage || 'Starting the engine…'; }
           else if (L.engine.started) { p = 0.7 * frac(L.engine, 55e6); s = `Downloading the engine · ${mb(L.engine.loaded)}${L.engine.total ? ' / ' + mb(L.engine.total) : ''} MB`; }
           else { p = 0; s = 'Preparing…'; }
+          // Show what went wrong instead of a bar that never moves.
+          const err = (window.gtiErrors || []).find(e => !/AudioContext|focus-without|favicon/i.test(e));
+          if (!ready && err) s = 'Problem: ' + err;
+          else if (!ready && !canvas && performance.now() > 45000) s = `Still at "${s}" after 45 s (no error reported)`;
           shown = Math.max(shown, p);
           fill.style.width = (shown * 100).toFixed(1) + '%'; pct.textContent = Math.round(shown * 100) + '%'; what.textContent = s;
         }
