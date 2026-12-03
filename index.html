@@ -33,6 +33,30 @@
       const unlock = () => { for (const c of audioCtxs) c.resume(); };
       window.addEventListener('pointerdown', unlock);
       window.addEventListener('keydown', unlock);
+
+      // Loading screen progress: count the bytes of the engine (.wasm) and the local car model as
+      // they stream in. Each response is passed on as a new Response over the same bytes, headers
+      // kept, so WebAssembly.instantiateStreaming and Bevy's asset reader see no difference.
+      window.gtiLoad = { engine: { loaded: 0, total: 0 }, car: { loaded: 0, total: 0 }, onchange: () => {} };
+      const realFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+        const res = await realFetch(input, init);
+        const kind = /\.wasm($|\?)/.test(url) ? 'engine' : url.includes('local/golf.glb') ? 'car' : null;
+        if (!kind || !res.ok || !res.body) return res;
+        const t = window.gtiLoad[kind];
+        t.total = +res.headers.get('content-length') || 0; t.started = true;
+        const reader = res.body.getReader();
+        const body = new ReadableStream({
+          async pull(c) {
+            const { done, value } = await reader.read();
+            if (done) { t.done = true; window.gtiLoad.onchange(); c.close(); return; }
+            t.loaded += value.byteLength; window.gtiLoad.onchange(); c.enqueue(value);
+          },
+          cancel(r) { reader.cancel(r); },
+        });
+        return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+      };
     </script>
     <link data-trunk rel="rust" data-wasm-opt="2" data-bin="gti-drive" />
     <!-- Local-only test assets (git-ignored); empty in a clean checkout. -->
@@ -40,37 +64,204 @@
     <style>
       html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
       canvas { display: block; width: 100vw; height: 100vh; outline: none; }
-      #loading {
-        position: fixed; inset: 0; display: flex; flex-direction: column;
-        align-items: center; justify-content: center; gap: 10px;
-        font: 500 20px system-ui, sans-serif; color: #d0d0d0;
-      }
-      #loading small { color: #999; font-size: 15px; }
-      #loading .bar {
-        width: 240px; height: 4px; margin-top: 6px; border-radius: 2px;
-        background: #222; overflow: hidden;
-      }
-      #loading .bar::before {
-        content: ''; display: block; width: 40%; height: 100%; border-radius: 2px;
-        background: #d0d0d0; animation: slide 1.1s ease-in-out infinite;
-      }
-      @keyframes slide {
-        0% { transform: translateX(-100%); }
-        100% { transform: translateX(350%); }
-      }
+      /* Loading screen. Every animation is a transform on an HTML layer, so the compositor keeps
+         it moving while the wasm engine compiles and builds the world on the main thread. */
+      #loading { position: fixed; inset: 0; overflow: hidden; background: #1b1f3b; z-index: 10;
+        font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; color: #f3ece6;
+        transition: opacity 0.9s ease; }
+      #loading.gone { opacity: 0; pointer-events: none; }
+      #loading .stage { position: absolute; left: 50%; top: 50%; width: max(100vw, 177.78vh);
+        height: max(56.25vw, 100vh); transform: translate(-50%, -50%); }
+      #loading .stage > div, #loading .stage svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+      #loading .stage .scroll { width: 200%; will-change: transform; animation: scroll linear infinite; }
+      #loading .scroll svg { width: 100%; }
+      #loading .car { will-change: transform; animation: bob 0.55s ease-in-out infinite alternate; }
+      #loading .stage > .wheel { position: absolute; inset: auto; width: 5.75%; height: 10.22%; will-change: transform;
+        animation: spin 0.28s linear infinite; }
+      #loading .wheel svg { position: static; }
+      @keyframes scroll { to { transform: translateX(-50%); } }
+      @keyframes bob { to { transform: translateY(0.18%); } }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      #loading .shade { position: absolute; inset: auto 0 0 0; height: 46%;
+        background: linear-gradient(transparent, rgba(8, 6, 14, 0.82)); }
+      #loading .panel { position: absolute; left: 6vw; bottom: 7vh; width: min(560px, 86vw); }
+      #loading h1 { margin: 0; font: italic 900 clamp(44px, 7vw, 92px)/0.95 'Helvetica Neue', Arial, sans-serif;
+        letter-spacing: -0.02em; text-shadow: 0 4px 24px rgba(0, 0, 0, 0.5); }
+      #loading h1 span { color: #e1251b; }
+      #loading .stripe { width: 120px; height: 4px; margin: 14px 0 10px; background: #e1251b;
+        box-shadow: 0 0 14px rgba(225, 37, 27, 0.8); }
+      #loading .place { font-size: 15px; letter-spacing: 0.32em; text-transform: uppercase; color: #e8c9b4; }
+      #loading .bar { height: 5px; margin: 34px 0 10px; border-radius: 3px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+      #loading .fill { height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, #a5150f, #e1251b 70%, #ff8a70);
+        box-shadow: 0 0 12px rgba(225, 37, 27, 0.9); transition: width 0.35s ease; }
+      #loading .status { display: flex; justify-content: space-between; font-size: 14px; color: #d8cbc4; font-variant-numeric: tabular-nums; }
+      #loading .tip { margin-top: 18px; font-size: 14px; color: #a99aa6; min-height: 1.3em; transition: opacity 0.4s; }
+      #loading .tip b { color: #f3ece6; font-weight: 600; }
     </style>
   </head>
   <body>
-    <div id="loading">GTI Drive — loading…<div class="bar"></div><small>Press ENTER to start the engine, W to drive</small></div>
-    <script type="module">
-      // Hide the loading splash once the game canvas appears.
-      const obs = new MutationObserver(() => {
-        if (document.querySelector('canvas')) {
-          document.getElementById('loading')?.remove();
-          obs.disconnect();
+    <div id="loading">
+      <div class="stage"></div>
+      <div class="shade"></div>
+      <div class="panel">
+        <h1><span>GTI</span> DRIVE</h1>
+        <div class="stripe"></div>
+        <div class="place">Moșnița Veche · Timiș</div>
+        <div class="bar"><div class="fill"></div></div>
+        <div class="status"><span class="what">Preparing…</span><span class="pct">0%</span></div>
+        <div class="tip"></div>
+      </div>
+    </div>
+    <script>
+      (() => {
+        const root = document.getElementById('loading'), stage = root.querySelector('.stage');
+        let seed = 11;
+        const rnd = (a, b) => a + (b - a) * ((seed = (seed * 16807) % 2147483647) / 2147483647);
+        const svg = (w, body, cls = '') => `<svg class="${cls}" viewBox="0 0 ${w} 900" preserveAspectRatio="none">${body}</svg>`;
+        // A layer is one 1600-wide tile drawn twice, scrolled left by one tile per period.
+        const layer = (tile, secs) => `<div class="scroll" style="animation-duration:${secs}s">${svg(3200, tile + `<g transform="translate(1600 0)">${tile}</g>`)}</div>`;
+
+        // Sky, sun, stars, fields and the road surface: still.
+        let stars = '';
+        for (let i = 0; i < 60; i++) stars += `<circle cx="${rnd(0, 1600)}" cy="${rnd(0, 300)}" r="${rnd(0.6, 1.6)}" fill="#fff" opacity="${rnd(0.2, 0.7)}"/>`;
+        const sky = svg(1600, `<defs>
+            <linearGradient id="sk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#171a36"/><stop offset=".42" stop-color="#3f2f60"/>
+              <stop offset=".66" stop-color="#b65a78"/><stop offset=".82" stop-color="#f19468"/><stop offset="1" stop-color="#ffd08c"/></linearGradient>
+            <radialGradient id="sg"><stop offset="0" stop-color="#fff1c8" stop-opacity=".95"/><stop offset=".2" stop-color="#ffc98a" stop-opacity=".5"/><stop offset="1" stop-color="#ff9a6a" stop-opacity="0"/></radialGradient>
+            <linearGradient id="gr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a3346"/><stop offset="1" stop-color="#21182a"/></linearGradient>
+            <linearGradient id="rd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a3240"/><stop offset=".15" stop-color="#2a2531"/><stop offset="1" stop-color="#121016"/></linearGradient>
+          </defs>
+          <rect width="1600" height="602" fill="url(#sk)"/>${stars}
+          <circle cx="1190" cy="585" r="330" fill="url(#sg)"/><circle cx="1190" cy="585" r="46" fill="#fff0c4"/>
+          <rect y="600" width="1600" height="140" fill="url(#gr)"/>
+          <rect y="734" width="1600" height="166" fill="url(#rd)"/><rect y="734" width="1600" height="3" fill="#6d5a64" opacity=".7"/>`);
+
+        // Clouds.
+        let cl = '';
+        for (let i = 0; i < 6; i++) { const x = rnd(0, 1450), y = rnd(120, 420), w = rnd(140, 320);
+          cl += `<ellipse cx="${x}" cy="${y}" rx="${w}" ry="${w * 0.09}" fill="#ffb48f" opacity="${rnd(0.12, 0.3)}"/><ellipse cx="${x + w * 0.3}" cy="${y - 8}" rx="${w * 0.55}" ry="${w * 0.07}" fill="#ffd3b0" opacity="${rnd(0.1, 0.22)}"/>`; }
+
+        // Far village and hills on the horizon.
+        let far = '<path d="M0 604 ';
+        for (let x = 0; x <= 1600; x += 100) far += `L${x} ${x % 1600 ? rnd(588, 600) : 596} `;
+        far += 'L1600 640 L0 640Z" fill="#5d4260" opacity=".75"/>';
+        for (let x = 10; x < 1580; x += rnd(18, 70)) { const w = rnd(14, 30), h = rnd(7, 13);
+          far += `<rect x="${x}" y="${602 - h}" width="${w}" height="${h + 4}" fill="#4f3755"/><path d="M${x - 2} ${602 - h} L${x + w / 2} ${602 - h - w * 0.35} L${x + w + 2} ${602 - h}Z" fill="#45304b"/>`;
+          if (rnd(0, 1) < 0.5) far += `<rect x="${x + w * 0.4}" y="${605 - h}" width="2.5" height="3" fill="#ffd38a"/>`; }
+
+        // Village street: Banat houses with hipped roofs and lit windows, poplars, power line.
+        let mid = '';
+        for (let x = 0; x < 1600; x += 400) {
+          mid += `<rect x="${x + 196}" y="520" width="5" height="150" fill="#1d1620"/><rect x="${x + 184}" y="528" width="29" height="4" fill="#1d1620"/>`;
+          for (const dy of [0, 8]) mid += `<path d="M${x + 186} ${530 + dy} Q${x + 386} ${566 + dy} ${x + 586} ${530 + dy}" stroke="#1d1620" stroke-width="1.3" fill="none"/>`;
         }
-      });
-      obs.observe(document.body, { childList: true, subtree: true });
+        for (let x = 20; x < 1450;) {
+          if (rnd(0, 1) < 0.3) { const h = rnd(110, 170); mid += `<ellipse cx="${x + 12}" cy="${668 - h / 2}" rx="${rnd(10, 15)}" ry="${h / 2}" fill="#21192a"/>`; x += 40; continue; }
+          const w = rnd(120, 200), h = rnd(52, 78), rh = rnd(34, 50), b = 668;
+          mid += `<rect x="${x}" y="${b - h}" width="${w}" height="${h}" fill="#3b2b3f"/>
+            <path d="M${x - 8} ${b - h} L${x + w * 0.22} ${b - h - rh} L${x + w * 0.78} ${b - h - rh} L${x + w + 8} ${b - h}Z" fill="#2b1c2b"/>
+            <rect x="${x + w * 0.7}" y="${b - h - rh - 12}" width="9" height="20" fill="#2b1c2b"/>`;
+          const n = Math.floor(w / 46);
+          for (let k = 0; k < n; k++) { const lit = rnd(0, 1) < 0.6;
+            mid += `<rect x="${x + 16 + k * (w - 32) / Math.max(1, n - 1) - (n === 1 ? -w / 2 + 23 : 0)}" y="${b - h + 16}" width="14" height="22" fill="${lit ? '#ffc56e' : '#21182a'}" opacity="${lit ? rnd(0.65, 0.95) : 1}"/>`; }
+          x += w + rnd(40, 120);
+        }
+
+        // Concrete panel fence along the street.
+        let fence = '';
+        for (let x = 0; x < 1600; x += 160) {
+          fence += `<rect x="${x}" y="672" width="160" height="62" fill="#4b3a47"/>`;
+          for (const y of [688, 704, 720]) fence += `<rect x="${x}" y="${y}" width="160" height="1.5" fill="#3a2c38"/>`;
+          fence += `<rect x="${x}" y="668" width="11" height="66" fill="#5f4b59"/><rect x="${x - 1}" y="666" width="13" height="4" fill="#7a6470"/>`;
+        }
+        // Road markings and grit, nearest and fastest.
+        let road = '';
+        for (let x = 0; x < 1600; x += 200) road += `<rect x="${x}" y="812" width="96" height="5" fill="#d9cfbf" opacity=".5"/>`;
+        for (let i = 0; i < 120; i++) road += `<rect x="${rnd(0, 1600)}" y="${rnd(745, 900)}" width="${rnd(2, 6)}" height="1.5" fill="#fff" opacity="${rnd(0.04, 0.12)}"/>`;
+
+        // The car: black Mk6 Golf GTI, side on, facing right. Wheels are their own layers so they spin.
+        const car = svg(1600, `<defs>
+            <linearGradient id="gl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5a4566"/><stop offset=".55" stop-color="#1a1622"/><stop offset="1" stop-color="#08080c"/></linearGradient>
+            <linearGradient id="bd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2c2e38"/><stop offset=".2" stop-color="#111319"/><stop offset=".55" stop-color="#0c0d12"/><stop offset="1" stop-color="#050507"/></linearGradient>
+            <linearGradient id="hl" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff9a6a" stop-opacity="0"/><stop offset=".75" stop-color="#ffb07a" stop-opacity=".85"/><stop offset="1" stop-color="#ffe0b0" stop-opacity=".2"/></linearGradient>
+            <linearGradient id="bm" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff6dc" stop-opacity=".5"/><stop offset="1" stop-color="#fff6dc" stop-opacity="0"/></linearGradient>
+            <radialGradient id="gw"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset=".3" stop-color="#fff1cc" stop-opacity=".45"/><stop offset="1" stop-color="#fff1cc" stop-opacity="0"/></radialGradient>
+            <radialGradient id="rg"><stop offset="0" stop-color="#ff2a2a" stop-opacity=".8"/><stop offset="1" stop-color="#ff2a2a" stop-opacity="0"/></radialGradient>
+            <filter id="bl"><feGaussianBlur stdDeviation="6"/></filter>
+          </defs>
+          <g transform="translate(180 0)"><ellipse cx="800" cy="763" rx="335" ry="13" fill="#000" opacity=".6" filter="url(#bl)"/>
+          <path d="M1096 662 L1800 600 L1800 790 L1096 680Z" fill="url(#bm)"/>
+          <circle cx="607" cy="720" r="54" fill="#050507"/><circle cx="975" cy="720" r="54" fill="#050507"/>
+          <circle cx="607" cy="714" r="27" fill="#3d3f45"/><circle cx="975" cy="714" r="27" fill="#3d3f45"/>
+          <path d="M582 700 A27 27 0 0 1 596 690 L600 700 A16 16 0 0 0 592 706Z" fill="#c8102e"/>
+          <path d="M950 700 A27 27 0 0 1 964 690 L968 700 A16 16 0 0 0 960 706Z" fill="#c8102e"/>
+          <path d="M512 742 C503 738 500 728 500 712 L501 668 C501 652 504 640 510 630 L516 604 C520 588 528 574 540 566 L552 560
+            C590 552 640 548 700 547 C760 546 800 548 822 554 C850 570 872 596 892 616 C950 624 1010 632 1056 642
+            C1078 648 1092 656 1097 668 L1100 700 C1101 718 1098 732 1088 742 L1026 742 A56 56 0 1 0 924 742 L658 742
+            A56 56 0 1 0 556 742Z" fill="url(#bd)"/>
+          <path d="M562 614 C565 590 580 574 600 566 L700 559 C760 557 800 559 818 563 C842 580 862 602 876 620 L574 618Z" fill="url(#gl)"/>
+          <path d="M760 561 L800 561 L700 617 L660 617Z" fill="#ffc9a0" opacity=".08"/>
+          <path d="M594 568 L628 563 L624 618 L590 617Z" fill="#0d0f15"/><path d="M729 559 L743 559 L747 619 L733 619Z" fill="#0d0f15"/>
+          <path d="M552 560 C590 552 640 548 700 547 C760 546 800 548 822 554" stroke="#ff9f86" stroke-width="2" fill="none" opacity=".55"/>
+          <path d="M514 634 C700 628 900 634 1062 648" stroke="url(#hl)" stroke-width="2.5" fill="none"/>
+          <path d="M520 700 C700 702 900 704 1090 706" stroke="#ffb07a" stroke-width="1" fill="none" opacity=".18"/>
+          <path d="M893 621 C886 660 884 700 890 742 M747 619 L750 742 M624 619 C640 640 650 680 652 700" stroke="#020203" stroke-width="1.6" fill="none"/>
+          <rect x="806" y="642" width="22" height="4" rx="2" fill="#4a4c55"/><rect x="676" y="638" width="22" height="4" rx="2" fill="#4a4c55"/>
+          <path d="M866 612 L890 609 C898 611 899 623 890 626 L868 626Z" fill="#14161d"/><rect x="872" y="622" width="12" height="2" fill="#ff9a2a"/>
+          <path d="M1050 648 C1068 650 1084 655 1094 664 L1092 672 C1078 668 1062 664 1052 660Z" fill="#eef4ff"/>
+          <circle cx="1090" cy="664" r="46" fill="url(#gw)"/>
+          <path d="M1095 676 L1100 678" stroke="#e1251b" stroke-width="3"/><path d="M1072 712 L1098 712 L1096 728 L1076 728Z" fill="#050507"/>
+          <path d="M502 622 C506 610 512 602 518 600 L540 604 C534 612 530 622 528 632 L504 634Z" fill="#b3121b"/>
+          <path d="M508 612 L534 608" stroke="#ff6b6b" stroke-width="1.5"/><circle cx="508" cy="620" r="40" fill="url(#rg)"/>
+          <ellipse cx="520" cy="746" rx="11" ry="5" fill="#b7bcc4"/><ellipse cx="518" cy="746" rx="7" ry="3" fill="#202228"/>
+          <path d="M582 553 L596 541" stroke="#0d0f15" stroke-width="3" stroke-linecap="round"/></g>`);
+        const wheel = (cx) => `<div class="wheel" style="left:${(cx - 46) / 16}%;top:${(714 - 46) / 9}%">
+          <svg viewBox="-50 -50 100 100"><circle r="42" fill="none" stroke="#0a0a0c" stroke-width="9"/>
+          <circle r="34" fill="none" stroke="#9aa0aa" stroke-width="3"/>
+          ${[0, 72, 144, 216, 288].map(a => `<g transform="rotate(${a})"><path d="M-3 -8 L-6 -33 L-1 -33 L0 -9Z M3 -8 L6 -33 L1 -33 L0 -9Z" fill="#a9afb8"/></g>`).join('')}
+          <circle r="9" fill="#5d626b"/><circle r="4" fill="#2a2d33"/></svg></div>`;
+
+        stage.innerHTML = sky + layer(cl, 240) + layer(far, 90) + layer(mid, 24)
+          + layer(fence, 2.6) + layer(road, 1.6) + `<div class="car">${car}</div>` + wheel(787) + wheel(1155);
+
+        // Progress: engine download 0-70%, engine start 70-78%, world 78-82%, car model 82-97%, ready 100%.
+        const L = window.gtiLoad, fill = root.querySelector('.fill'), what = root.querySelector('.what'), pct = root.querySelector('.pct');
+        const mb = (b) => (b / 1048576).toFixed(1);
+        let shown = 0, ready = false, canvasAt = 0;
+        const frac = (t, guess) => Math.min(1, t.loaded / (t.total || guess));
+        function update() {
+          let p, s;
+          const canvas = document.querySelector('canvas');
+          if (canvas && !canvasAt) canvasAt = performance.now();
+          if (ready) { p = 1; s = 'Ready'; }
+          else if (L.car.started) { p = 0.82 + 0.15 * frac(L.car, 45e6); s = L.car.done ? 'Polishing the paint…' : `Loading the car · ${mb(L.car.loaded)} / ${mb(L.car.total)} MB`; }
+          else if (canvas) { p = 0.8; s = 'Building Moșnița Veche…'; }
+          else if (L.engine.done) { p = 0.74; s = 'Starting the engine…'; }
+          else if (L.engine.started) { p = 0.7 * frac(L.engine, 55e6); s = `Downloading the engine · ${mb(L.engine.loaded)}${L.engine.total ? ' / ' + mb(L.engine.total) : ''} MB`; }
+          else { p = 0; s = 'Preparing…'; }
+          shown = Math.max(shown, p);
+          fill.style.width = (shown * 100).toFixed(1) + '%'; pct.textContent = Math.round(shown * 100) + '%'; what.textContent = s;
+        }
+        L.onchange = update;
+        const timer = setInterval(() => {
+          update();
+          // Never hang on the splash: give up waiting a minute after the game started.
+          if (!ready && canvasAt && performance.now() - canvasAt > 60000) finish();
+        }, 250);
+        function finish() {
+          if (ready) return;
+          ready = true; update(); clearInterval(timer); clearInterval(tipTimer);
+          setTimeout(() => { root.classList.add('gone'); document.querySelector('canvas')?.focus(); setTimeout(() => root.remove(), 1000); }, 350);
+        }
+        window.addEventListener('gti-ready', finish);
+
+        const tips = ['<b>Enter</b> starts the engine, <b>W</b> drives', '<b>K</b> opens the garage: paint, rims, body kit', '<b>C</b> changes the camera, <b>V</b> looks back',
+          '<b>M</b> shows the map, <b>1–9</b> jump to places', '<b>B</b> starts a time trial', '<b>L</b> switches day and night, <b>J</b> brings rain',
+          '<b>T</b> for manual, shift with <b>Q</b> / <b>E</b>', '<b>R</b> puts you back on the road'];
+        const tip = root.querySelector('.tip'); let ti = Math.floor(Math.random() * tips.length);
+        const showTip = () => { tip.style.opacity = 0; setTimeout(() => { tip.innerHTML = 'Tip · ' + tips[ti++ % tips.length]; tip.style.opacity = 1; }, 400); };
+        showTip(); const tipTimer = setInterval(showTip, 4500);
+      })();
     </script>
   </body>
 </html>

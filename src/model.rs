@@ -54,7 +54,7 @@ const HONEYCOMB: Handle<Image> = uuid_handle!("6b1d5a52-2f0e-4a49-9a3e-7c50a4f3d
 const SKY_LIGHT: f32 = 8000.0;
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, (add_honeycomb, add_shadow)).add_systems(Update, (add_reflections, load_local_model)).add_systems(PostUpdate, orbit_camera.before(TransformSystems::Propagate));
+    app.add_systems(Startup, (add_honeycomb, add_shadow)).add_systems(Update, (add_reflections, load_local_model, splash_ready)).add_systems(PostUpdate, orbit_camera.before(TransformSystems::Propagate));
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -1221,6 +1221,28 @@ pub fn update_model(
 
 /// Where a local-only test model may sit, under `assets/`. It is git-ignored and never shipped:
 /// when the file is absent the load just fails and the code-built car stays.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function gti_ready() { window.dispatchEvent(new Event('gti-ready')); }")]
+extern "C" {
+    fn gti_ready();
+}
+
+/// Tell the page's loading screen the game is up: the car exists, the local model (if any) is
+/// shown or failed to load, and a few frames have gone by so the first picture is on screen.
+fn splash_ready(mut frames: Local<u32>, assets: Res<AssetServer>, bodies: Query<(), With<Body>>, models: Query<(&WorldAssetRoot, &Visibility), With<LocalModel>>) {
+    if *frames > 10 || bodies.is_empty() {
+        return;
+    }
+    if models.iter().any(|(root, vis)| *vis == Visibility::Hidden && !assets.load_state(root.0.id()).is_failed()) {
+        return;
+    }
+    *frames += 1;
+    if *frames == 10 {
+        #[cfg(target_arch = "wasm32")]
+        gti_ready();
+    }
+}
+
 const LOCAL_MODEL: &str = "local/golf.glb";
 /// Model frame (y up, +z forward, +x left) to ours: turned a quarter about y, wheel centres on
 /// our axles (its wheel centre sits 0.174 m up, its axles straddle 0.0045 m behind its origin).

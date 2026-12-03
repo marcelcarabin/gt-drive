@@ -10,6 +10,10 @@ edition = "2024"
 bevy = { version = "0.20", features = ["wav", "webgl2"] }
 earcutr = "0.5"
 
+# Web only: tells the page's loading screen when the game is ready (already in the tree via bevy).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
 [profile.dev]
 opt-level = 1
 
