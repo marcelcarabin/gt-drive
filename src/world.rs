@@ -12,6 +12,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::{HashMap, HashSet};
 
+/// Tile edge in metres. Measured: 220/600 m tiles gave 5400/1000 meshes and 17/~48 fps on the web (every mesh costs CPU per frame), so keep tiles big.
 const TILE: f32 = 1600.0;
 
 /// Heights of the flat layers, bottom to top, so they never fight for the same pixels.
@@ -2369,12 +2370,18 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(ground_mat), NotShadowCaster));
     }
     let count = tiles.map.len();
+    let mut stats: std::collections::BTreeMap<String, (usize, usize)> = default();
     for ((_, layer), b) in tiles.map {
+        let tris = b.idx.len() / 3;
         let Some(mesh) = b.mesh() else { continue };
         let mut e = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(materials[&layer].clone())));
         if !layer.casts_shadow() {
             e.insert(NotShadowCaster);
         }
+        let t = stats.entry(format!("{layer:?}")).or_insert((0usize, 0usize));
+        t.0 += 1;
+        t.1 += tris;
     }
+    info!("world: {count} tile meshes, (draws, triangles) per layer {stats:?}");
     commands.insert_resource(WorldInfo { tiles: count, trees: trees.len() });
 }
