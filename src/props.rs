@@ -1386,7 +1386,8 @@ fn side_fence(site: &Site, tiles: &mut Tiles, from: Vec2, back: Vec2, seed: u64)
 }
 
 /// Fences along the plot fronts, with a gate wherever a path or drive comes through.
-fn fences(site: &mut Site, tiles: &mut Tiles, balls: &Balls) -> (usize, usize) {
+/// Every panel and gate built also goes into `walls`, so the car can't drive through them.
+fn fences(site: &mut Site, tiles: &mut Tiles, balls: &Balls, walls: &mut Vec<(Vec2, Vec2)>) -> (usize, usize) {
     let map = site.map;
     // Fences already built, so two streets don't fence the same strip twice.
     let mut fenced = Capsules::default();
@@ -1508,6 +1509,7 @@ fn fences(site: &mut Site, tiles: &mut Tiles, balls: &Balls) -> (usize, usize) {
             }
             for (a, b) in mine {
                 fenced.add(a, b, 0.5);
+                walls.push((a, b));
             }
         }
     }
@@ -2403,7 +2405,8 @@ pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: Res
     info!("props build: signs at {:.2?}", started.elapsed());
     let (poles, lamps) = utility_poles(&mut site, &mut tiles);
     info!("props build: poles at {:.2?}", started.elapsed());
-    let (panels, gates) = fences(&mut site, &mut tiles, &balls);
+    let mut walls = Vec::new();
+    let (panels, gates) = fences(&mut site, &mut tiles, &balls, &mut walls);
     info!("props build: fences at {:.2?}", started.elapsed());
     let [fruit, sheds, arbours] = yards(&mut site, &mut tiles, &balls);
     info!("props build: yards at {:.2?}", started.elapsed());
@@ -2489,6 +2492,12 @@ pub fn build(mut commands: Commands, map: ResMut<crate::MapRes>, mut meshes: Res
         let (f, r) = (Vec2::from_angle(c.heading), Vec2::from_angle(c.heading).perp());
         let ring = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].iter().map(|&(a, b)| c.pos + f * c.half.x * a + r * c.half.y * b).collect();
         map.add_obstacle(ring, 1.5);
+    }
+    // Front fences and gates are solid: a thin wall along each panel.
+    info!("props: {} fence walls made solid", walls.len());
+    for (a, b) in walls {
+        let side = (b - a).normalize_or_zero().perp() * 0.12;
+        map.add_obstacle(vec![a + side, b + side, b - side, a - side], 1.5);
     }
     commands.insert_resource(ParkedCars(cars.cars));
     commands.insert_resource(PropsBuilt);

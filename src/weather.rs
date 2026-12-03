@@ -6,8 +6,9 @@ use bevy::prelude::*;
 
 /// 0 is dry, 1 is full rain; `target` is where J is taking it.
 #[derive(Resource, Default)]
-struct Weather {
-    now: f32,
+pub struct Weather {
+    /// Read by daynight.rs, which greys the sky and dims the sun as the rain comes.
+    pub now: f32,
     target: f32,
     spawned: bool,
 }
@@ -146,7 +147,7 @@ fn apply(
         *v = show;
     }
 
-    // Bring up the cold veil for the storm's gloom (fog/sky are daynight's to colour).
+    // Bring up the cold veil for the storm's gloom (daynight.rs greys the sky, fog and sun).
     if let Ok((mut bg, mut vis)) = veil.single_mut() {
         bg.0 = Color::srgba(0.05, 0.07, 0.11, 0.20 * n);
         *vis = show;

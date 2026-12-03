@@ -82,25 +82,35 @@ fn apply(
     mut fog: Query<&mut DistanceFog>,
     sky: Query<&MeshMaterial3d<StandardMaterial>, With<Sky>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
-    mut last: Local<(f32, u32)>,
+    weather: Option<Res<crate::weather::Weather>>,
+    mut last: Local<(f32, u32, f32)>,
 ) {
     let dt = time.delta_secs().clamp(0.001, 0.05);
     night.now += (night.target - night.now) * (dt * 1.5).min(1.0);
     let n = night.now;
+    // Rain: 0 dry, 1 full. Overcast greys the sky and fog and takes most of the sun.
+    let r = weather.map_or(0.0, |w| w.now);
     // Once the blend has settled nothing below changes; skip so lights, fog and the sky material
     // are not marked changed (and re-extracted / re-prepared) every frame. Run the first frames
     // unconditionally so late-spawned entities still get their values.
-    if last.1 >= 10 && last.0 == n {
+    if last.1 >= 10 && last.0 == n && last.2 == r {
         return;
     }
     last.1 = last.1.saturating_add(1);
     last.0 = n;
+    last.2 = r;
+    // Towards a flat grey (darker at night) by the rain.
+    let overcast = |c: Color, k: f32| {
+        let grey = LinearRgba::from(Color::srgb(0.50, 0.53, 0.58)) * (1.0 - 0.85 * n);
+        let c = c.to_linear();
+        Color::from(c * (1.0 - k * r) + grey * (k * r))
+    };
     let lerp = |a: Color, b: Color| {
         let (a, b) = (a.to_linear(), b.to_linear());
         Color::from(a * (1.0 - n) + b * n)
     };
 
-    clear.0 = lerp(HORIZON, NIGHT_SKY);
+    clear.0 = overcast(lerp(HORIZON, NIGHT_SKY), 0.85);
     ambient.brightness = AMBIENT_DAY * (1.0 - n) + 11.0 * n;
     ambient.color = lerp(Color::srgb(0.82, 0.88, 1.0), Color::srgb(0.28, 0.36, 0.60));
     // Open the lens at night so the moonlit scene stays readable and the headlights pop.
@@ -109,7 +119,7 @@ fn apply(
     }
 
     if let Ok((mut light, mut tf)) = sun.single_mut() {
-        light.illuminance = SUN_LUX * (1.0 - n) + 110.0 * n;
+        light.illuminance = (SUN_LUX * (1.0 - n) + 110.0 * n) * (1.0 - 0.7 * r);
         light.color = lerp(Color::srgb(1.0, 0.90, 0.74), Color::srgb(0.55, 0.65, 0.95));
         // Drop the sun below and swing it to a moon overhead-ish as night comes on.
         let day = Vec3::new(-0.68, 0.50, 0.53);
@@ -121,11 +131,12 @@ fn apply(
         h.intensity = 26_000_000.0 * (n - 0.15).max(0.0);
     }
     if let Ok(mut f) = fog.single_mut() {
-        f.color = lerp(HORIZON, Color::srgb(0.03, 0.04, 0.09));
+        f.color = overcast(lerp(HORIZON, Color::srgb(0.03, 0.04, 0.09)), 0.85);
     }
     if let Ok(m) = sky.single() {
         if let Some(mut mat) = mats.get_mut(&m.0) {
-            mat.base_color = lerp(Color::WHITE, Color::srgb(0.10, 0.13, 0.22));
+            // The sky dome's texture is tinted by this: grey it down under rain cloud.
+            mat.base_color = overcast(lerp(Color::WHITE, Color::srgb(0.10, 0.13, 0.22)), 0.6);
         }
     }
 }

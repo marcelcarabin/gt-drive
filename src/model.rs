@@ -58,7 +58,7 @@ const HONEYCOMB: Handle<Image> = uuid_handle!("6b1d5a52-2f0e-4a49-9a3e-7c50a4f3d
 const SKY_LIGHT: f32 = 8000.0;
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, (add_honeycomb, add_shadow)).add_systems(Update, (add_reflections, load_local_model, splash_ready, probe_car)).add_systems(PostUpdate, orbit_camera.before(TransformSystems::Propagate));
+    app.add_systems(Startup, (add_honeycomb, add_shadow)).add_systems(Update, (add_reflections, load_local_model, splash_ready)).add_systems(PostUpdate, (orbit_camera.before(TransformSystems::Propagate), probe_car));
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -1292,22 +1292,23 @@ pub fn update_model(
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function gti_ready() { window.dispatchEvent(new Event('gti-ready')); }
 export function gti_param(k) { return new URLSearchParams(window.location.search).get(k) ?? ''; }
-export function gti_car(t, x, z, heading, speed, steer) { window.__car = { t, x, z, heading, speed, steer }; }")]
+export function gti_car(t, x, z, heading, speed, steer, impact) { const c = window.__car; window.__car = { t, x, z, heading, speed, steer, impact, hits: (c ? c.hits : 0) + (impact > 0.5 ? 1 : 0), hardest: Math.max(c ? c.hardest : 0, impact) }; }")]
 extern "C" {
     fn gti_ready();
     fn gti_param(key: &str) -> String;
-    fn gti_car(t: f64, x: f32, z: f32, heading: f32, speed: f32, steer: f32);
+    fn gti_car(t: f64, x: f32, z: f32, heading: f32, speed: f32, steer: f32, impact: f32);
 }
 
 /// Mirrors the car's state into `window.__car` (time s, position m, heading rad, forward speed m/s,
-/// front wheel angle rad) for browser test scripts. Only with `?probe=1` in the page URL.
+/// front wheel angle rad, this frame's impact m/s, plus a running count of frames with a knock and the
+/// hardest knock) for browser test scripts. Only with `?probe=1` in the page URL.
 pub fn probe_car(time: Res<Time>, cars: Query<&crate::car::Car>, mut on: Local<Option<bool>>) {
     if !*on.get_or_insert_with(|| url_param("probe") == "1") {
         return;
     }
     let Ok(c) = cars.single() else { return };
     #[cfg(target_arch = "wasm32")]
-    gti_car(time.elapsed_secs_f64(), c.pos.x, c.pos.y, c.heading, c.speed(), c.steer);
+    gti_car(time.elapsed_secs_f64(), c.pos.x, c.pos.y, c.heading, c.speed(), c.steer, c.impact);
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (time, c);
 }

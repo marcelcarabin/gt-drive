@@ -198,21 +198,32 @@ fn drive_traffic(
 
         advance(&net, &mut assets, &mut t, dt);
 
-        // Physical collision: push the player clear and bleed off speed into the hit.
-        const HIT: f32 = 4.6; // sum of player and traffic radii
-        let d = player.pos - t.pos;
-        let dist = d.length();
-        if dist < HIT {
+        // Physical collision: each car is three circles down its length (a car-shaped outline,
+        // as the buildings use), so passing an oncoming car a lane over is not a crash. The
+        // deepest overlapping pair pushes the player clear and bleeds off speed into the hit.
+        const R: f32 = 0.95; // circle radius: about half a car's width
+        const OFF: [f32; 3] = [1.35, 0.0, -1.35];
+        let (pf, tfwd) = (player.forward(), fwd);
+        let mut worst: Option<(f32, Vec2)> = None;
+        for a in OFF {
+            for b in OFF {
+                let d = (player.pos + pf * a) - (t.pos + tfwd * b);
+                let depth = 2.0 * R - d.length();
+                if depth > 0.0 && worst.is_none_or(|w| depth > w.0) {
+                    worst = Some((depth, if d.length() > 1e-3 { d.normalize() } else { pf.perp() }));
+                }
+            }
+        }
+        if let Some((depth, n)) = worst {
             let old = player.vel.length();
-            let n = if dist > 1e-3 { d / dist } else { Vec2::X };
-            player.pos += n * (HIT - dist);
+            player.pos += n * depth;
             let into = player.vel.dot(n);
             if into < 0.0 {
                 player.vel -= n * into * 1.6;
+                player.impact = player.impact.max(-into);
             }
             player.vel = player.vel.clamp_length_max(old);
-            player.impact = player.impact.max(old);
-            t.pos -= n * (HIT - dist) * 0.3;
+            t.pos -= n * depth * 0.3;
         }
 
         tf.translation = Vec3::new(t.pos.x, ground, t.pos.y);
