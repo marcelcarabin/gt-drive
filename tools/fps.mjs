@@ -16,13 +16,14 @@ for (;;) {
 const unlock = () => { try { rmdirSync(LOCK); } catch {} };
 process.on('exit', unlock);
 process.on('SIGINT', () => process.exit(130));
-// HEADLESS=1: full Chromium in new headless mode (real GPU), no window, DPR 2. Reads ~5-6 fps HIGHER than
+// HEADLESS=1: full Chromium in new headless mode (real GPU), no window, 2560x1600 at DPR 1. May read HIGHER than
 // the headed window (no compositing): fine for A/B, but certify the >= 50 fps target headed. Not chrome-headless-shell,
 // which is CPU-capped near 28 fps.
 const headless = !!process.env.HEADLESS;
 const browser = await chromium.launch({ headless, channel: headless ? 'chromium' : undefined, args: ['--use-gl=angle', '--use-angle=' + (process.env.ANGLE || 'metal'), '--ignore-gpu-blocklist', '--enable-gpu'] });
-// Headless defaults to DPR 1; the real retina window is DPR 2 (4x the pixels), so match it.
-const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: headless ? 2 : undefined });
+// The real retina window is 1280x800 at DPR 2 (2560x1600 pixels). Headless at DPR 2 makes Bevy's UI
+// scale wrong (HUD ~4x), so headless uses a 2560x1600 viewport at DPR 1: same pixel count to fill.
+const page = await browser.newPage(headless ? { viewport: { width: 2560, height: 1600 }, deviceScaleFactor: 1 } : { viewport: { width: 1280, height: 800 } });
 page.on('pageerror', e => console.log('[err]', e.message));
 await page.addInitScript(() => {
   window.__lt = []; window.__ready = 0;
