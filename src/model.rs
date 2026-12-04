@@ -1299,13 +1299,10 @@ pub fn update_model(
         t.rotation = steer(h.front);
     }
     if let Ok(mut t) = body.single_mut() {
-        // Suspension bump: off the asphalt the ride gets choppy, scaled by speed. The jolt is
-        // sampled from the car's position so the shake comes from the ground, not the clock.
-        let rough = if car.on_road { 0.0 } else { 1.0 };
-        let jolt = (car.pos.x * 2.3).sin() + (car.pos.y * 3.1).sin() + (car.pos.x * 5.7 + car.pos.y).sin() * 0.5;
-        let amp = 0.016 * rough * (car.speed().abs() / 14.0).min(1.0);
-        t.translation.y = jolt * amp;
-        t.rotation = Quat::from_rotation_z(car.pitch + jolt * amp * 0.5) * Quat::from_rotation_x(car.roll + jolt * amp * 0.6);
+        // Flat ground everywhere: no off-road suspension jolt (user: the car hopped too much),
+        // only the body's pitch and roll from braking, throttle and cornering.
+        t.translation.y = 0.0;
+        t.rotation = Quat::from_rotation_z(car.pitch) * Quat::from_rotation_x(car.roll);
     }
 }
 
