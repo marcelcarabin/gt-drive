@@ -12,17 +12,21 @@ const IZ: f32 = 2100.0;
 const CG_FRONT: f32 = 1.02;
 const CG_REAR: f32 = 1.56;
 const G: f32 = 9.81;
-/// Most the brakes can decelerate the car, in g, on full grip.
-const BRAKE_G: f32 = 1.5;
-pub const RATIOS: [f32; 6] = [3.357, 2.087, 1.469, 1.098, 0.882, 0.733];
+/// Most the brakes can decelerate the car, in g, on full grip: 100-0 km/h in about 27 m
+/// (30% stronger than a stock Mk6 GTI's ~35 m).
+const BRAKE_G: f32 = 1.45;
+/// Tall fifth and sixth so the tuned engine runs on to 300 km/h.
+pub const RATIOS: [f32; 6] = [3.357, 2.087, 1.469, 1.098, 0.82, 0.677];
+/// Tuned engine: 40% more torque than the stock EA888 everywhere, so 40% more pull.
+const ENGINE_BOOST: f32 = 1.4;
 const REVERSE: f32 = 3.0;
 const FINAL: f32 = 3.65;
 pub const IDLE: f32 = 850.0;
 pub const REDLINE: f32 = 6600.0;
-/// Air drag, N per (m/s)². With the gearing this tops out at about 238 km/h.
-const DRAG: f32 = 0.438;
+/// Air drag, N per (m/s)². With the gearing and the tuned engine this tops out just over 300 km/h.
+const DRAG: f32 = 0.28;
 /// Longitudinal grip of the driven wheels over `mu`: sets the launch, so 0-100 km/h.
-const TRACTION: f32 = 1.08;
+const TRACTION: f32 = 1.75;
 /// Lateral grip over `mu`. The front has less than the rear: mild understeer at the limit.
 const GRIP_FRONT: f32 = 1.04;
 const GRIP_REAR: f32 = 1.10;
@@ -75,7 +79,16 @@ pub struct Car {
     pub wheel_spin: f32,
     pub pitch: f32,
     pub roll: f32,
+    /// Throttle actually applied: eases towards the pedal so a key press isn't a torque step.
     pub throttle: f32,
+    /// Raw throttle pedal (the key), before easing.
+    pub pedal: f32,
+    /// Brake pressure, eased the same way.
+    brake_in: f32,
+    /// Seconds left of the rev limiter's fuel cut.
+    pub limit_cut: f32,
+    /// Last step's wheelspin, 0..1: flares the revs.
+    spin: f32,
     pub impact: f32,
     pub on_road: bool,
     pub slip: f32,
@@ -118,6 +131,10 @@ impl Car {
             pitch: 0.0,
             roll: 0.0,
             throttle: 0.0,
+            pedal: 0.0,
+            brake_in: 0.0,
+            limit_cut: 0.0,
+            spin: 0.0,
             impact: 0.0,
             on_road: true,
             slip: 0.0,
@@ -221,7 +238,12 @@ impl Car {
         if self.gear == -1 && vx < -5.0 {
             throttle = 0.0;
         }
-        self.throttle = throttle;
+        // Keys are on/off: ease the pedal in (~0.17 s) and out a little faster, so turn-in under
+        // power doesn't jump the front's grip and a tap is part throttle.
+        self.pedal = throttle;
+        let rate = if throttle > self.throttle { 6.0 } else { 12.0 };
+        self.throttle += (throttle - self.throttle).clamp(-rate * dt, rate * dt);
+        let throttle = self.throttle;
 
         self.steer_wheels(dt, c.steer, vx, vy, mu);
 
@@ -237,18 +259,24 @@ impl Car {
         } else if ratio != 0.0 {
             // In first and reverse the clutch slips so the car can pull away.
             let floor = if self.gear.abs() == 1 { IDLE + throttle * 1900.0 } else { IDLE };
-            let target = coupled.clamp(floor, REDLINE + 150.0);
+            // Wheelspin lets the revs flare above the road speed.
+            let target = (coupled * (1.0 + 0.3 * self.spin)).clamp(floor, REDLINE + 150.0);
             // The needle (and the engine note) sweeps to the new gear instead of jumping.
             let rate = if shifting { 18.0 } else { 40.0 };
             self.rpm += (target - self.rpm) * (dt * rate).min(1.0);
-            let limiter = if target >= REDLINE { 0.0 } else { 1.0 };
-            // Rev limiter: on the cut, knock the revs down so the needle and note flutter.
-            if limiter == 0.0 && self.rpm >= REDLINE - 20.0 {
-                self.rpm -= 220.0;
+            // Rev limiter: at the redline the fuel is cut for 80 ms and the revs dip ~200 rpm,
+            // then it fires again: a steady ~8 Hz bounce, independent of the frame rate.
+            if self.rpm >= REDLINE {
+                self.limit_cut = 0.08;
+            }
+            self.limit_cut = (self.limit_cut - dt).max(0.0);
+            let limiter = if self.limit_cut > 0.0 { 0.0 } else { 1.0 };
+            if self.limit_cut > 0.0 {
+                self.rpm -= 8000.0 * dt;
             }
             // A twin-clutch box: a short dip in pull during a shift, never a dead gap.
             let dip = if shifting { 0.35 } else { 1.0 };
-            drive = torque_at(self.rpm) * throttle * limiter * dip * ratio * 0.9 / WHEEL_R * self.power;
+            drive = torque_at(self.rpm) * ENGINE_BOOST * throttle * limiter * dip * ratio * 0.9 / WHEEL_R * self.power;
             // Engine braking off the throttle, stronger the higher the revs and the lower the gear.
             let lift = (1.0 - throttle / 0.15).max(0.0);
             if coupled > IDLE + 100.0 {
@@ -276,18 +304,25 @@ impl Car {
         if self.gear >= 1 && vx < -0.2 && throttle > 0.1 {
             brake = brake.max(0.9);
         }
-        // Strong pedal, but the tyres set the limit: about 1.5 g on dry asphalt (less on dirt,
+        // The brake key builds pressure over ~0.17 s and releases in ~0.1 s.
+        self.brake_in += (brake - self.brake_in).clamp(-10.0 * dt, 6.0 * dt);
+        let brake = self.brake_in;
+        // Strong pedal, but the tyres set the limit: about 1.45 g on dry asphalt (less on dirt,
         // grass and in the rain), so a full stamp no longer stops faster than grip allows.
         let brake_cap = mu * BRAKE_G * MASS * G * self.grip;
         let pedal = brake * 30_000.0 * mu;
         let brake_force = if self.real_brakes { pedal.min(brake_cap) } else { pedal } + if c.handbrake { 3800.0 * mu } else { 0.0 };
-        let ax_est = ((drive - brake_force * vx.clamp(-1.0, 1.0)) / MASS).clamp(-mu * G, mu * G);
+        // Weight transfer from the drive the tyres can actually put down, not the raw engine pull.
+        let static_traction = mu * TRACTION * self.grip * MASS * G * CG_REAR / wb;
+        let ax_est = ((drive.clamp(-static_traction, static_traction) - brake_force * vx.clamp(-1.0, 1.0)) / MASS).clamp(-mu * G, mu * G);
         let fz_f = (MASS * G * CG_REAR / wb - MASS * ax_est * 0.5 / wb).max(1500.0);
         let fz_r = (MASS * G * CG_FRONT / wb + MASS * ax_est * 0.5 / wb).max(1500.0);
 
         // Front tyres both drive and steer: drive force capped by their grip.
         let traction = mu * TRACTION * fz_f * self.grip;
-        let wheelspin = (drive.abs() > traction && throttle > 0.5 && vx.abs() < 15.0) as i32 as f32;
+        // How far the pull exceeds the grip, fading out as the car gets going.
+        let wheelspin = if throttle > 0.5 { ((drive.abs() / traction - 1.0) / 0.4).clamp(0.0, 1.0) * (1.0 - vx.abs() / 15.0).clamp(0.0, 1.0) } else { 0.0 };
+        self.spin = wheelspin;
         // A clutch dumped open by the handbrake: the engine can't fight the locked rears.
         let drive = drive.clamp(-traction, traction) * if c.handbrake { 0.2 } else { 1.0 };
 
@@ -310,9 +345,14 @@ impl Car {
         // Braking uses grip too (the friction circle): hard on the brakes, less left for turning,
         // so braking into a bend runs a little wide instead of turning as if coasting.
         let braking_left = if self.real_brakes { (1.0 - (brake_force / brake_cap.max(1.0) * 0.8).min(1.0).powi(2)).sqrt().max(0.6) } else { 1.0 };
-        let fy_f = tyre(af, STIFF_FRONT, mu * GRIP_FRONT * fz_f * front_left * braking_left * self.grip);
-        let fy_r = tyre(ar, STIFF_REAR, mu * GRIP_REAR * fz_r * self.rear_grip * braking_left * self.grip);
-        self.slip = (af.abs().max(ar.abs()) - 0.11).max(0.0) * vx.abs().min(25.0) / 25.0 + wheelspin * 0.5;
+        let peak_f = mu * GRIP_FRONT * fz_f * front_left * braking_left * self.grip;
+        let peak_r = mu * GRIP_REAR * fz_r * self.rear_grip * braking_left * self.grip;
+        let fy_f = tyre(af, STIFF_FRONT, peak_f);
+        let fy_r = tyre(ar, STIFF_REAR, peak_r);
+        // Tyre noise from how far into saturation either axle is, so hard grip cornering squeals
+        // too, not only slides and wheelspin.
+        let sat = (af.abs() * STIFF_FRONT / peak_f.max(1.0)).max(ar.abs() * STIFF_REAR / peak_r.max(1.0));
+        self.slip = ((sat - 1.2) / 1.2).clamp(0.0, 1.0) * (vx.abs() / 10.0).min(1.0) * 0.6 + wheelspin * 0.5;
 
         let drag = DRAG * vx * vx.abs() + rolling * vx.clamp(-1.0, 1.0);
         let mut fx = drive - drag - fy_f * self.steer.sin() * dir;
@@ -335,7 +375,9 @@ impl Car {
         // The handbrake switches it off, and it fades back in with the rear grip.
         let esp = ((self.rear_grip - 0.7) / 0.3).clamp(0.0, 1.0);
         if vx > 4.0 && esp > 0.0 {
-            let asked = (vx * self.steer.tan() / wb).abs().min(mu * G / vx);
+            // Counter-steer asks for no rotation: ESP stays on to help catch the slide.
+            let want = vx * self.steer.tan() / wb;
+            let asked = if want * self.yaw_rate < 0.0 { 0.0 } else { want.abs().min(mu * G / vx) };
             let limit = asked * 1.1 + 0.08;
             if self.yaw_rate.abs() > limit {
                 self.yaw_rate += (limit.copysign(self.yaw_rate) - self.yaw_rate) * (dt * 8.0 * esp).min(1.0);
@@ -380,14 +422,16 @@ impl Car {
         let speed = vx.hypot(vy);
         // Letting go (or reversing the wheel) centres quickly; winding on lock is gentler.
         let returning = input == 0.0 || input * self.wheel < 0.0;
-        let rate = if returning { 8.0 } else { 7.0 / (1.0 + speed / 80.0) };
+        // Winding on: ~0.18 s to full at a crawl, 0.27 s at 50 km/h, 0.35 s at 100, 0.5 s at 180.
+        let rate = if returning { 7.0 } else { 5.5 / (1.0 + speed / 30.0) };
         self.wheel += (input - self.wheel).clamp(-rate * dt, rate * dt);
         // Full lock asks for about what the tyres can give at this speed, plus a little slip.
         let wb = CG_FRONT + CG_REAR;
         let mut lock = (wb * mu * G / speed.max(1.0).powi(2) + 0.09 / (1.0 + speed / 55.0)).min(FULL_LOCK);
         // In a slide, allow enough opposite lock to catch it.
-        if vx > 3.0 && vy * self.wheel > 0.0 {
-            lock = (lock + (vy / vx).atan().abs()).min(FULL_LOCK);
+        // Counter-steering means the wheel points against the rotation.
+        if vx > 3.0 && self.yaw_rate * self.wheel < 0.0 {
+            lock = (lock + self.slip_rear.abs()).min(FULL_LOCK);
         }
         // A soft centre: small movements of the wheel do less. Kept mild so turn-in stays sharp.
         let shaped = self.wheel * (0.8 + 0.2 * self.wheel.abs());
@@ -550,18 +594,22 @@ mod tests {
             t += DT;
         }
         println!("0-100 km/h: {t:.2} s in gear {}", car.gear);
-        assert!((6.2..=7.2).contains(&t), "0-100 took {t:.2} s");
+        // 40% quicker than a stock GTI's ~6.6 s.
+        assert!((4.3..=5.0).contains(&t), "0-100 took {t:.2} s");
     }
 
     #[test]
     fn top_speed_in_sixth_without_gear_hunting() {
         let map = test_track();
         let mut car = new_on(Vec2::ZERO, 0.0);
-        let (mut t, mut gear, mut changes) = (0.0, 1, 0);
-        while t < 90.0 {
+        let (mut t, mut gear, mut changes, mut t300) = (0.0, 1, 0, 0.0);
+        while t < 150.0 {
             car.step(DT, gas(1.0), &map);
             // Stay on the track however long the run.
             car.pos.x = car.pos.x.rem_euclid(8000.0);
+            if t300 == 0.0 && car.speed() * 3.6 >= 300.0 {
+                t300 = t;
+            }
             if car.gear != gear {
                 assert!(car.gear > gear, "downshift at full throttle: {gear} -> {} at {:.0} km/h", car.gear, car.speed() * 3.6);
                 gear = car.gear;
@@ -570,8 +618,8 @@ mod tests {
             t += DT;
         }
         let top = car.speed() * 3.6;
-        println!("top speed: {top:.1} km/h in gear {gear}");
-        assert!((233.0..=242.0).contains(&top), "top speed {top:.1}");
+        println!("top speed: {top:.1} km/h in gear {gear}, 300 km/h after {t300:.1} s");
+        assert!((300.0..=315.0).contains(&top), "top speed {top:.1}");
         assert_eq!((gear, changes), (6, 5));
         assert!(car.yaw_rate.abs() < 1e-3);
     }
@@ -663,8 +711,8 @@ mod tests {
             dist += car.speed() * DT;
         }
         println!("100-0 km/h: {dist:.1} m");
-        // Capped at BRAKE_G (1.5 g) plus drag: about 25 m.
-        assert!((20.0..=30.0).contains(&dist));
+        // Capped at BRAKE_G (1.45 g) plus drag: about 27 m.
+        assert!((24.0..=30.0).contains(&dist), "100-0 took {dist:.1} m");
         run(&mut car, &map, 1.0, Controls { brake: 1.0, ..default() });
         assert!(car.speed().abs() < 0.01);
     }

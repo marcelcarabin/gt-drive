@@ -197,14 +197,19 @@ fn skid_marks(
 
 /// Flame out of the exhaust when the throttle snaps shut at revs, and random bangs on a
 /// sustained overrun.
-fn exhaust_pops(car_q: Query<&Car>, fx: Res<FxAssets>, mut lift: ResMut<Lift>, time: Res<Time>, mut commands: Commands) {
+fn exhaust_pops(car_q: Query<&Car>, fx: Res<FxAssets>, mut lift: ResMut<Lift>, time: Res<Time>, link: Option<Res<crate::sound::Link>>, mut commands: Commands) {
     let Ok(car) = car_q.single() else { return };
     let rot = Quat::from_rotation_y(-car.heading);
     let base = Vec3::new(car.pos.x, layer_road_top(), car.pos.y);
-    let dropped = lift.prev - car.throttle;
-    lift.prev = car.throttle;
+    // The raw pedal: the eased throttle never drops fast enough to read as a snap lift.
+    let dropped = lift.prev - car.pedal;
+    lift.prev = car.pedal;
 
     let mut fire = |big: f32, commands: &mut Commands| {
+        // Every flame is heard as a crackle from the exhaust.
+        if let Some(link) = &link {
+            link.pop(big);
+        }
         for z in EXHAUST_Z {
             let wp = base + rot * Vec3::new(EXHAUST_X, EXHAUST_Y, z);
             commands.spawn((
@@ -225,7 +230,7 @@ fn exhaust_pops(car_q: Query<&Car>, fx: Res<FxAssets>, mut lift: ResMut<Lift>, t
         lift.bang = 0.35 + 0.3 * lift.rand();
     }
     // Sustained high-rev overrun (coasting off throttle at speed): the odd pop, not a stream.
-    if car.engine_on && car.throttle < 0.05 && car.rpm > 4200.0 && car.vel.length() > 9.0 {
+    if car.engine_on && car.pedal < 0.05 && car.rpm > 4200.0 && car.vel.length() > 9.0 {
         lift.bang -= time.delta_secs();
         if lift.bang <= 0.0 {
             fire(0.55 + 0.5 * lift.rand(), &mut commands);

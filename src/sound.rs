@@ -28,6 +28,17 @@ pub struct Params {
     crank: AtomicU32,
     /// 1 while the engine is running, 0 when off. Drives the engine fade; off means silence.
     running: AtomicU32,
+    /// The raw throttle key, for the blow-off valve (the eased throttle never snaps shut).
+    pedal: AtomicU32,
+    /// Current gear, to hear upshifts.
+    gear: AtomicU32,
+    /// 1 while the ignition is cut (rev limiter or a gear change).
+    cut: AtomicU32,
+    /// 1 on asphalt, 0 off it.
+    surface: AtomicU32,
+    /// Bumped once per exhaust pop; `pop_size` is how big the last one was.
+    pop_n: AtomicU32,
+    pop_size: AtomicU32,
 }
 
 impl Params {
@@ -54,6 +65,14 @@ impl Decodable for CarSynth {
 
 #[derive(Resource)]
 pub struct Link(Arc<Params>);
+
+impl Link {
+    /// An exhaust pop (overrun crackle) of the given size, ~0.5..1.
+    pub fn pop(&self, size: f32) {
+        Params::set(&self.0.pop_size, size);
+        self.0.pop_n.fetch_add(1, Relaxed);
+    }
+}
 #[derive(Resource)]
 pub struct Crash(Handle<AudioSource>);
 /// One-shot ignition sounds: the engine catching and shutting off.
@@ -116,6 +135,9 @@ impl Low {
     fn new(freq: f32) -> Self {
         Low { k: 1.0 - (-TAU * freq / RATE as f32).exp(), y: 0.0 }
     }
+    fn tune(&mut self, freq: f32) {
+        self.k = 1.0 - (-TAU * freq / RATE as f32).exp();
+    }
     fn run(&mut self, x: f32) -> f32 {
         self.y += self.k * (x - self.y);
         self.y
@@ -138,8 +160,15 @@ pub struct Voice {
     params: Arc<Params>,
     noise: Noise,
     n: u32,
-    // Smoothed inputs.
+    // Smoothed inputs. `rpm_in` follows the game's once-a-frame value, `rpm` follows that per
+    // sample: two ~15 ms stages, so frame-rate steps never buzz in the pitch.
+    rpm_in: f32,
     rpm: f32,
+    pedal: f32,
+    gear: f32,
+    cut: f32,
+    surface: f32,
+    pop_n: u32,
     throttle: f32,
     speed: f32,
     slip: f32,
@@ -159,13 +188,21 @@ pub struct Voice {
     dc: Low,
     /// Gentle anti-alias roll-off on the final engine voice, to kill the sharp-pulse fizz.
     smooth: Low,
+    /// The DSG's upshift "fart": a burst of exhaust as the ignition cuts for the change.
+    burp: f32,
+    fart: Band,
+    /// Overrun crackle from the exhaust flames.
+    pop: f32,
+    crackle: Band,
+    thud: Band,
     // Turbo.
     boost: f32,
-    whine: f32,
     blow: f32,
     hiss: Band,
+    spool: Band,
     // Tyres, road and wind.
     squeal: Band,
+    scrub: Band,
     wobble: f32,
     road: Low,
     road2: Low,
@@ -181,7 +218,18 @@ impl Voice {
             params,
             noise: Noise(0x2545_F491),
             n: 0,
+            rpm_in: IDLE,
             rpm: IDLE,
+            pedal: 0.0,
+            gear: 1.0,
+            cut: 0.0,
+            surface: 1.0,
+            pop_n: 0,
+            burp: 0.0,
+            fart: Band::new(140.0, 3.0),
+            pop: 0.0,
+            crackle: Band::new(1800.0, 0.9),
+            thud: Band::new(90.0, 1.0),
             throttle: 0.0,
             speed: 0.0,
             slip: 0.0,
@@ -199,13 +247,14 @@ impl Voice {
             dc: Low::new(25.0),
             smooth: Low::new(6500.0),
             boost: 0.0,
-            whine: 0.0,
             blow: 0.0,
             hiss: Band::new(3200.0, 1.2),
+            spool: Band::new(1800.0, 0.8),
             squeal: Band::new(950.0, 9.0),
+            scrub: Band::new(380.0, 0.8),
             wobble: 0.0,
-            road: Low::new(180.0),
-            road2: Low::new(180.0),
+            road: Low::new(420.0),
+            road2: Low::new(420.0),
             wind: Band::new(700.0, 0.6),
         }
     }
@@ -216,24 +265,48 @@ impl Voice {
             let p = &self.params;
             let throttle = Params::get(&p.throttle);
             let k = 0.06;
-            self.rpm += (Params::get(&p.rpm).clamp(0.0, REDLINE + 200.0) - self.rpm) * 0.25;
+            self.rpm_in += (Params::get(&p.rpm).clamp(0.0, REDLINE + 200.0) - self.rpm_in) * 0.05;
             self.crank += (Params::get(&p.crank) - self.crank) * 0.3;
             // Fade the whole engine in over ~3 s when it comes alive, so the harsh launch
             // burst is suppressed; fade out fast when off. Gated on the engine actually
             // running (or cranking), never on rpm, so a stopped engine is silent.
-            let live = (Params::get(&p.running) > 0.5 || self.crank > 0.5) as i32 as f32;
-            self.warm += (live - self.warm) * if live > 0.5 { 0.00073 } else { 0.03 };
-            // A quick lift with boost up opens the blow-off valve.
-            if self.throttle - throttle > 0.5 && self.boost > 0.45 && self.blow < 0.05 {
+            // Only once it has caught: the starter whir alone is heard while cranking (the
+            // one-shot start sound covers the catch), never firing pulses at 300 rpm.
+            let live = (Params::get(&p.running) > 0.5) as i32 as f32;
+            self.warm += (live - self.warm) * if live > 0.5 { 0.003 } else { 0.03 };
+            // A snap lift of the key with boost up opens the (recirculating, soft) blow-off valve.
+            let pedal = Params::get(&p.pedal);
+            if self.pedal - pedal > 0.5 && self.boost > 0.45 && self.blow < 0.05 {
                 self.blow = self.boost;
             }
-            self.throttle += (throttle - self.throttle) * 0.2;
+            self.pedal = pedal;
+            // ~16 ms glide: a key press swells instead of thumping.
+            self.throttle += (throttle - self.throttle) * 0.02;
+            // An upshift under load: the DSG cuts the ignition and the exhaust burps.
+            let gear = Params::get(&p.gear);
+            if gear > self.gear && gear > 1.0 && self.throttle > 0.6 && self.rpm > 3500.0 {
+                self.burp = 1.0;
+            }
+            self.gear = gear;
+            self.cut += (Params::get(&p.cut) - self.cut) * 0.3;
+            self.surface += (Params::get(&p.surface) - self.surface) * 0.05;
+            let n = p.pop_n.load(Relaxed);
+            if n != self.pop_n {
+                self.pop_n = n;
+                self.pop = Params::get(&p.pop_size).clamp(0.0, 1.2);
+            }
+            // Off throttle the exhaust goes dull; on load it opens up.
+            self.muffle.tune(900.0 + 1700.0 * self.throttle);
+            // Wind rises in pitch with speed.
+            self.wind.tune(450.0 + 9.0 * self.speed.abs(), 0.6);
             self.speed += (Params::get(&p.speed) - self.speed) * k;
             self.slip += (Params::get(&p.slip) - self.slip) * 0.1;
             self.volume += (Params::get(&p.volume) - self.volume) * 0.1;
             // Boost builds with load above about 1800 rpm, and falls away off throttle.
             let target = (self.throttle * ((self.rpm - 1700.0) / 1800.0).clamp(0.0, 1.0)).clamp(0.0, 1.0);
-            let rate = if target > self.boost { 0.004 } else { 0.03 };
+            // ~0.5 s of turbo lag on the way up.
+            let rate = if target > self.boost { 0.0015 } else { 0.03 };
+            self.spool.tune(1200.0 + 1800.0 * self.boost, 0.8);
             self.boost += (target - self.boost) * rate;
             self.wobble += 32.0 / RATE as f32 * 5.3;
             let squeal = 920.0 + 70.0 * (TAU * self.wobble).sin() + 40.0 * (TAU * self.wobble * 2.7).sin();
@@ -241,6 +314,7 @@ impl Voice {
         }
         self.n = self.n.wrapping_add(1);
         let white = self.noise.next();
+        self.rpm += (self.rpm_in - self.rpm) * 0.0015;
 
         // ---- engine: four firings per two crank turns.
         self.cycle += self.rpm / 120.0 / RATE as f32;
@@ -260,27 +334,42 @@ impl Voice {
         let pulse = self.kick * ((-p * 5.0).exp() - (-p * 28.0).exp());
         let roar = white * (-p * 3.5).exp() * (0.35 + 0.35 * self.throttle);
         let x = pulse * load + roar * 0.22 * load;
+        // Ignition cut (limiter bounce or a gear change): the firing all but stops.
+        let x = x * (1.0 - 0.8 * self.cut);
         // Aftermarket cat-back: barely muffled, hard burble, raspy top end.
         let low = self.muffle.run(x);
-        let rasp = self.rasp.run(x) * (0.3 + 0.7 * self.throttle);
-        let engine = low * 0.6 + self.body.run(x) * 1.9 + self.pipe.run(x) * 0.95 + rasp * 0.4;
-        let engine = engine - self.dc.run(engine);
         let rev = ((self.rpm - IDLE) / (REDLINE - IDLE)).clamp(0.0, 1.0);
-        let engine = engine * (0.85 + 0.35 * rev) * (0.6 + 0.4 * load);
+        let rasp = self.rasp.run(x) * (0.25 + 0.75 * self.throttle * rev);
+        let engine = low * 0.6 + self.body.run(x) * 1.9 + self.pipe.run(x) * 0.95 + rasp * 0.4;
+        // A four-cylinder's 2nd order (and its double), phase-locked to the crank so it never
+        // clicks: the boom that keeps building as the revs climb, once the firing fundamental
+        // has left the body resonance behind.
+        let o2 = (TAU * self.cycle * 4.0).sin();
+        let o4 = (TAU * self.cycle * 8.0).sin();
+        let engine = engine + (o2 * 0.22 + o4 * 0.10 * self.throttle) * load * rev.sqrt();
+        let engine = engine - self.dc.run(engine);
+        let engine = engine * (0.7 + 0.6 * rev) * (0.6 + 0.4 * load);
         // Roll off the aliased highs for a cleaner, sharper tone.
         let engine = self.smooth.run(engine);
 
-        // ---- turbo: a faint whine with boost, and a whoosh when the throttle snaps shut.
-        let whine_hz = 2400.0 + 3200.0 * self.boost * (0.4 + 0.6 * rev);
-        self.whine = (self.whine + whine_hz / RATE as f32).fract();
-        let turbo = (TAU * self.whine).sin() * 0.018 * self.boost * self.boost;
-        let blow = self.hiss.run(white) * self.blow * 0.5;
-        self.blow *= 1.0 - 4.5 / RATE as f32;
+        // ---- turbo: an airy whoosh rising with boost, and a short soft sigh when the throttle
+        // snaps shut (the stock GTI recirculates, so no big pssh).
+        let turbo = self.spool.run(white) * self.boost * 0.10;
+        let blow = self.hiss.run(white) * self.blow * 0.3;
+        self.blow *= 1.0 - 9.0 / RATE as f32;
+        // ---- DSG upshift burp and overrun crackle.
+        let fart = self.fart.run(white) * self.burp * 1.6;
+        self.burp *= 1.0 - 28.0 / RATE as f32;
+        let crack = (self.crackle.run(white) * 0.9 + self.thud.run(white) * 1.2) * self.pop;
+        self.pop *= 1.0 - 60.0 / RATE as f32;
 
         // ---- road and wind.
         let v = self.speed.abs();
-        let road = self.road2.run(self.road.run(white)) * (v / 30.0).min(1.5) * 0.9;
-        let wind = self.wind.run(white) * (v / 45.0).powi(2).min(1.5) * 0.12;
+        // Off the asphalt: louder rumble plus a gravel hiss.
+        let rough = 1.0 + 0.8 * (1.0 - self.surface);
+        let gravel = white * 0.03 * (1.0 - self.surface) * (v / 15.0).min(1.0);
+        let road = self.road2.run(self.road.run(white)) * (v / 30.0).min(1.5) * 0.8 * rough + gravel;
+        let wind = self.wind.run(white) * (v / 45.0).powi(2).min(1.5) * 0.55;
 
         // ---- starter motor: a dry electric whir while cranking.
         self.starter = (self.starter + 58.0 / RATE as f32).fract();
@@ -289,14 +378,15 @@ impl Voice {
 
         // ---- tyres: a scrub when they slide or the brakes bite hard. A third of the old level
         // (removed once as too loud), fading in with speed so a slow turn stays quiet.
-        let scrub_amt = ((self.slip - 0.15) * 2.0).clamp(0.0, 1.0) * (v / 8.0).min(1.0);
-        let scrub = self.squeal.run(white) * scrub_amt * 0.7;
+        // The car's slip is already speed-scaled, so launch wheelspin squeals from a standstill.
+        let scrub_amt = ((self.slip - 0.15) * 2.0).clamp(0.0, 1.0);
+        let scrub = (self.squeal.run(white) * 2.2 + self.scrub.run(white) * 1.1) * scrub_amt;
 
-        let mix = (engine + turbo + blow) * self.warm + road + wind + scrub;
+        let mix = (engine * 0.7 + turbo + blow + fart + crack) * self.warm + road + wind + scrub;
         // Soft limit, so a crash of everything at once doesn't clip harshly. The engine fades in
         // with `warm`; road and wind do not (coasting with the engine off still sounds of the
         // road), and the starter bypasses it so cranking is heard at once.
-        ((mix * 1.8).tanh() + starter).clamp(-1.0, 1.0) * self.volume
+        ((mix * 1.3).tanh() + starter).clamp(-1.0, 1.0) * self.volume
     }
 }
 
@@ -357,9 +447,11 @@ fn start() -> Vec<f32> {
         .map(move |i| {
             let t = i as f32 / RATE as f32;
             // Starter churn, gone by ~0.4 s as the engine fires.
-            let churn = ((t * 58.0 * TAU).sin() + (t * 116.0 * TAU).sin() * 0.4) * 0.22 * (1.0 - (t / 0.4).min(1.0));
-            let catch = (t / 0.3).min(1.0);
-            let rpm = 300.0 + catch * (1500.0 * (-((t - 0.35) * 6.0).powi(2)).exp() + 850.0);
+            // The live voice already played the starter whir: this is just the catch, a flare to
+            // ~2100 rpm that settles at idle (where the live engine then carries on).
+            let churn = 0.0;
+            let catch = (t / 0.05).min(1.0);
+            let rpm = 850.0 + 1300.0 * (-((t - 0.2) * 6.0).powi(2)).exp();
             cycle += rpm / 120.0 / RATE as f32;
             if cycle >= 1.0 {
                 cycle -= 1.0;
@@ -458,11 +550,16 @@ pub fn update(mut commands: Commands, cars: Query<&Car>, link: Res<Link>, crash:
     *was_on = Some(on);
     Params::set(&p.rpm, car.rpm);
     Params::set(&p.throttle, car.throttle);
+    Params::set(&p.pedal, car.pedal);
+    Params::set(&p.gear, car.gear as f32);
+    // A DSG upshift cuts the ignition for ~50 ms, only under load.
+    Params::set(&p.cut, if car.limit_cut > 0.0 || (car.shift_timer > 0.1 && car.throttle > 0.5) { 1.0 } else { 0.0 });
+    Params::set(&p.surface, if car.on_road { 1.0 } else { 0.0 });
     Params::set(&p.speed, car.speed());
     // Sliding, or the hard-braking scrub the skid marks show.
     let squeal = settings.is_none_or(|s| s.squeal);
     Params::set(&p.slip, if squeal { car.slip.max((car.skid - 0.3).max(0.0) * 0.5) } else { 0.0 });
-    Params::set(&p.volume, if muted.0 { 0.0 } else { 0.8 });
+    Params::set(&p.volume, if muted.0 { 0.0 } else { 0.9 });
     Params::set(&p.crank, if car.crank > 0.0 { 1.0 } else { 0.0 });
     Params::set(&p.running, if car.engine_on { 1.0 } else { 0.0 });
     let now = time.elapsed_secs();
