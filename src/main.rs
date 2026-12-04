@@ -87,7 +87,10 @@ impl MapView {
     /// A picture covering the whole map with a little margin.
     fn of(min: Vec2, max: Vec2) -> MapView {
         let (min, max) = (min - 120.0, max + 120.0);
-        let scale = ((max - min).max_element() / MAP_MAX_PX).max(MAP_FINEST);
+        // Phones: half the resolution. At 1.75 m a pixel the lite map picture is ~3.7k x 4k px:
+        // ~105 MB of wasm heap to paint plus ~60 MB to upload, the largest item in a phone's heap.
+        let finest = if touch::lite() { MAP_FINEST * 2.0 } else { MAP_FINEST };
+        let scale = ((max - min).max_element() / MAP_MAX_PX).max(finest);
         MapView { origin: min, scale, size: ((max - min) / scale).ceil().as_uvec2() }
     }
 
