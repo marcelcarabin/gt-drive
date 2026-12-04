@@ -113,15 +113,14 @@ fn ui_scale(windows: Query<&Window>, mut scale: ResMut<UiScale>) {
 /// The HUD for a phone: every size below is in CSS pixels (what the finger sees) and divided by
 /// the UI scale to get UI points, so the pieces keep clear of the page's controls (steer pad
 /// bottom left, pedals bottom right, button row top middle; see index.html) at any phone size.
-/// Runs every frame but only writes a node when it changed. The SETTINGS button is built in
-/// settings.rs without a marker, so it is found by where it sits (top 290, right 24).
+/// Runs every frame but only writes a node when it changed.
 #[allow(clippy::too_many_arguments)]
 fn hud_layout(
     windows: Query<&Window>,
     scale: Res<UiScale>,
     mut nodes: Query<
-        (Entity, &mut Node, Option<&crate::StreetPanel>, Option<&crate::Help>, Option<&crate::InfoButton>, Option<&crate::MuteButton>, Option<&crate::DialRoot>, Option<&Children>),
-        Or<(With<crate::StreetPanel>, With<crate::Help>, With<crate::InfoButton>, With<crate::MuteButton>, With<crate::DialRoot>, With<GlobalZIndex>)>,
+        (Entity, &mut Node, Option<&crate::StreetPanel>, Option<&crate::Help>, Option<&crate::InfoButton>, Option<&crate::MuteButton>, Option<&crate::DialRoot>, Option<&crate::settings::SettingsButton>, Option<&Children>),
+        Or<(With<crate::StreetPanel>, With<crate::Help>, With<crate::InfoButton>, With<crate::MuteButton>, With<crate::DialRoot>, With<crate::settings::SettingsButton>)>,
     >,
     mut fonts: Query<(&mut TextFont, Option<&crate::Street>), Or<(With<crate::Street>, With<crate::Area>, With<crate::Help>)>>,
     mut kids: Query<&mut TextFont, (Without<crate::Street>, Without<crate::Area>, Without<crate::Help>)>,
@@ -142,7 +141,7 @@ fn hud_layout(
     let dial_css = crate::DIAL * s * 0.7;
     let gap_mid = (14.0 + steer_w + brake_left) / 2.0;
     let above_pad = 14.0 + steer_h + 8.0;
-    for (e, mut n, street, help, info, mute, dial, children) in &mut nodes {
+    for (e, mut n, street, help, info, mute, dial, settings, children) in &mut nodes {
         let mut new = n.clone();
         if street.is_some() {
             new.top = u(8.0);
@@ -159,7 +158,7 @@ fn hud_layout(
             new.width = u(40.0);
             new.height = u(40.0);
             new.border_radius = BorderRadius::MAX;
-        } else if mute.is_some() || (n.top == Val::Px(290.0) && n.right == Val::Px(24.0)) {
+        } else if mute.is_some() || settings.is_some() {
             // SOUND and SETTINGS side by side under the minimap.
             new.top = u(btn_top);
             new.right = if mute.is_some() { u(m + btn_w + 6.0) } else { u(m) };

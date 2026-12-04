@@ -1202,7 +1202,7 @@ fn orbit_input(
     }
     // A press on the garage panel is a button click, not a drag. The press frame's motion is
     // the pointer travelling to the button, so it never counts either.
-    let panel = garage::PANEL_WIDTH * ui_scale.0;
+    let panel = windows.single().map(|w| garage::panel_width(w.width(), ui_scale.0)).unwrap_or(garage::PANEL_WIDTH * ui_scale.0);
     if buttons.just_pressed(MouseButton::Left) {
         let on_panel = garage.open && windows.single().ok().and_then(|w| w.cursor_position()).is_some_and(|c| c.x < panel);
         *drag_ok = !on_panel;
@@ -1247,7 +1247,7 @@ fn follow_camera(
     let ease = |rate: f32| 1.0 - (-rate * dt).exp();
     if garage.open {
         let aspect = windows.single().map(|w| w.width() / w.height().max(1.0)).unwrap_or(1.6);
-        let panel = windows.single().map(|w| garage::PANEL_WIDTH * ui_scale.0 * 0.5 / (w.width() * 0.5).max(1.0)).unwrap_or(0.25);
+        let panel = windows.single().map(|w| garage::panel_width(w.width(), ui_scale.0) * 0.5 / (w.width() * 0.5).max(1.0)).unwrap_or(0.25);
         showroom_camera(&mut s, &garage.shot, &orbit, car, dt, aspect, panel, &mut t, &mut proj);
         return;
     }

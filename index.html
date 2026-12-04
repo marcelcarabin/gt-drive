@@ -13,7 +13,7 @@
       // `?lite=` (1 or 0) override, and win over window.gtiDefaults in the game (gti_param).
       (() => {
         const q = new URLSearchParams(location.search);
-        const finger = matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0;
+        const finger = matchMedia('(pointer: coarse)').matches;
         const touch = q.has('touch') ? q.get('touch') === '1' : finger;
         const lite = q.has('lite') ? q.get('lite') === '1' : finger;
         window.gtiDefaults = Object.assign({}, window.gtiDefaults, { touch: touch ? '1' : '0', lite: lite ? '1' : '0' });
@@ -162,6 +162,8 @@
       #touch[data-mode=map] .drive, #touch[data-mode=garage] .drive, #touch[data-mode=settings] .drive { display: none !important; }
       #touch[data-mode=map] #t-close, #touch[data-mode=garage] #t-close, #touch[data-mode=settings] #t-close { display: flex !important; }
       #touch[data-mode=map] #t-close, #touch[data-mode=garage] #t-close { left: auto; right: calc(14px + env(safe-area-inset-right)); transform: none; }
+      /* Garage: bottom right, clear of the minimap and the option panel on the left. */
+      #touch[data-mode=garage] #t-close { top: auto; bottom: calc(14px + env(safe-area-inset-bottom)); }
       #touch[data-mode=map] #t-close { width: 76px; right: calc(8px + env(safe-area-inset-right)); }
       /* Portrait phone: ask for landscape. */
       #rotate { display: none; }

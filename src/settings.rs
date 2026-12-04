@@ -76,7 +76,7 @@ fn save(key: &str, on: bool) {
 #[derive(Component)]
 struct SettingsPanel;
 #[derive(Component)]
-struct SettingsButton;
+pub struct SettingsButton;
 #[derive(Component)]
 struct Toggle(usize);
 #[derive(Component)]
