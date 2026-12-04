@@ -211,13 +211,6 @@ pub struct Voice {
     blow: f32,
     hiss: Band,
     spool: Band,
-    // Tyres, road and wind.
-    squeal: Band,
-    scrub: Band,
-    wobble: f32,
-    road: Low,
-    road2: Low,
-    wind: Band,
 }
 
 /// How strongly each cylinder fires: never quite even, which is what makes an engine burble.
@@ -258,8 +251,8 @@ impl Voice {
             cycle: 0.0,
             slot: 0,
             kick: 1.0,
-            body: Band::new(125.0, 1.2),
-            pipe: Band::new(480.0, 2.2),
+            body: Band::new(110.0, 1.4),
+            pipe: Band::new(640.0, 3.0),
             rasp: Band::new(2200.0, 1.6),
             muffle: Low::new(2600.0),
             dc: Low::new(25.0),
@@ -268,12 +261,6 @@ impl Voice {
             blow: 0.0,
             hiss: Band::new(3200.0, 1.2),
             spool: Band::new(1800.0, 0.8),
-            squeal: Band::new(950.0, 9.0),
-            scrub: Band::new(380.0, 0.8),
-            wobble: 0.0,
-            road: Low::new(420.0),
-            road2: Low::new(420.0),
-            wind: Band::new(700.0, 0.6),
         }
     }
 
@@ -314,9 +301,7 @@ impl Voice {
                 self.pop_peak = Params::get(&p.pop_size).clamp(0.0, 1.2);
             }
             // Off throttle the exhaust goes dull; on load it opens up.
-            self.muffle.tune(900.0 + 1700.0 * self.throttle);
-            // Wind rises in pitch with speed.
-            self.wind.tune(450.0 + 9.0 * self.speed.abs(), 0.6);
+            self.muffle.tune(1300.0 + 1900.0 * self.throttle);
             self.speed += (Params::get(&p.speed) - self.speed) * k;
             self.slip_t = Params::get(&p.slip);
             self.volume_t = Params::get(&p.volume);
@@ -326,9 +311,6 @@ impl Voice {
             let rate = if target > self.boost { 0.0015 } else { 0.03 };
             self.spool.tune(1200.0 + 1800.0 * self.boost, 0.8);
             self.boost += (target - self.boost) * rate;
-            self.wobble += 32.0 / RATE as f32 * 5.3;
-            let squeal = 920.0 + 70.0 * (TAU * self.wobble).sin() + 40.0 * (TAU * self.wobble * 2.7).sin();
-            self.squeal.tune(squeal, 9.0);
         }
         self.n = self.n.wrapping_add(1);
         let white = self.noise.next();
@@ -365,14 +347,14 @@ impl Voice {
         // Softer attack (28 not 45) so the firing spike carries less aliasing fizz.
         let pulse = self.kick * ((-p * 5.0).exp() - (-p * 28.0).exp());
         let roar = white * (-p * 3.5).exp() * (0.35 + 0.35 * self.throttle);
-        let x = pulse * load + roar * 0.22 * load;
+        let x = pulse * load + roar * 0.08 * load;
         // Ignition cut (limiter bounce or a gear change): the firing all but stops.
         let x = x * (1.0 - 0.8 * self.cut);
-        // Aftermarket cat-back: barely muffled, hard burble, raspy top end.
+        // Akrapovič titanium cat-back: barely muffled, deep burble, metallic ring, raspy top end.
         let low = self.muffle.run(x);
         let rev = ((self.rpm - IDLE) / (REDLINE - IDLE)).clamp(0.0, 1.0);
         let rasp = self.rasp.run(x) * (0.25 + 0.75 * self.throttle * rev);
-        let engine = low * 0.6 + self.body.run(x) * 1.9 + self.pipe.run(x) * 0.95 + rasp * 0.4;
+        let engine = low * 0.6 + self.body.run(x) * 2.2 + self.pipe.run(x) * 1.1 + rasp * 0.55;
         // A four-cylinder's 2nd order (and its double), phase-locked to the crank so it never
         // clicks: the boom that keeps building as the revs climb, once the firing fundamental
         // has left the body resonance behind.
@@ -386,39 +368,27 @@ impl Voice {
 
         // ---- turbo: an airy whoosh rising with boost, and a short soft sigh when the throttle
         // snaps shut (the stock GTI recirculates, so no big pssh).
-        let turbo = self.spool.run(white) * self.boost * 0.10;
-        let blow = self.hiss.run(white) * self.blow * 0.3;
+        let turbo = self.spool.run(white) * self.boost * 0.04;
+        let blow = self.hiss.run(white) * self.blow * 0.15;
         self.blow *= 1.0 - 9.0 / RATE as f32;
         // ---- DSG upshift burp and overrun crackle.
         let fart = self.fart.run(white) * self.burp * 1.6;
         self.burp *= 1.0 - 28.0 / RATE as f32;
         // More thud and less fizz: a bang from the pipe, not a digital tick.
-        let crack = (self.crackle.run(white) * 0.6 + self.thud.run(white) * 1.6) * self.pop;
+        let crack = (self.crackle.run(white) * 0.5 + self.thud.run(white) * 2.1) * self.pop;
         self.pop *= 1.0 - 60.0 / RATE as f32;
 
-        // ---- road and wind.
-        let v = self.speed.abs();
-        // Off the asphalt: louder rumble plus a gravel hiss.
-        let rough = 1.0 + 0.8 * (1.0 - self.surface);
-        let gravel = white * 0.03 * (1.0 - self.surface) * (v / 15.0).min(1.0);
-        let road = self.road2.run(self.road.run(white)) * (v / 30.0).min(1.5) * 0.8 * rough + gravel;
-        let wind = self.wind.run(white) * (v / 45.0).powi(2).min(1.5) * 0.55;
+        // No road, wind or tyre noise (user, 2026-12-04: "keep just the sweet sound of a tuned
+        // GTI"): their filtered white noise was the "ssh shsh" hiss under the engine.
 
         // ---- starter motor: a dry electric whir while cranking.
         self.starter = (self.starter + 58.0 / RATE as f32).fract();
         let whir = ((self.starter * TAU).sin() + (self.starter * TAU * 2.0).sin() * 0.4) * 0.22;
         let starter = (whir + white * 0.02) * self.crank;
 
-        // ---- tyres: a scrub when they slide or the brakes bite hard. A third of the old level
-        // (removed once as too loud), fading in with speed so a slow turn stays quiet.
-        // The car's slip is already speed-scaled, so launch wheelspin squeals from a standstill.
-        let scrub_amt = ((self.slip - 0.15) * 2.0).clamp(0.0, 1.0);
-        let scrub = (self.squeal.run(white) * 2.2 + self.scrub.run(white) * 1.1) * scrub_amt;
-
-        let mix = (engine * 0.7 + turbo + blow + fart + crack) * self.warm + road + wind + scrub;
+        let mix = (engine * 0.7 + turbo + blow + fart + crack) * self.warm;
         // Soft limit, so a crash of everything at once doesn't clip harshly. The engine fades in
-        // with `warm`; road and wind do not (coasting with the engine off still sounds of the
-        // road), and the starter bypasses it so cranking is heard at once.
+        // with `warm`; the starter bypasses it so cranking is heard at once.
         ((mix * 1.3).tanh() + starter).clamp(-1.0, 1.0) * self.volume
     }
 }
