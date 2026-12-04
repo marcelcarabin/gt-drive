@@ -147,13 +147,92 @@ struct GaragePanel;
 #[derive(Component)]
 struct TuneText;
 
-/// Width of the garage panel down the left edge, logical px.
+/// Width of the garage panel down the left edge, logical px (laptop layout).
 pub const PANEL_WIDTH: f32 = 360.0;
+
+/// The garage panel's width in window pixels: the laptop panel scales with the UI scale; on a
+/// phone it is 46% of the window, so 40 css px swatches fit seven to a row.
+pub fn panel_width(window_width: f32, ui_scale: f32) -> f32 {
+    if crate::touch::touch_ui() {
+        window_width * 0.46
+    } else {
+        PANEL_WIDTH * ui_scale
+    }
+}
+
+/// A length that is `px` logical pixels on a laptop and `vh` percent of the window height on a
+/// phone. The phone UI scale is 0.5 (touch.rs), which would halve every pixel size, so phone
+/// sizes follow the screen instead: 11 vh is 43 css px on a 390 px tall phone.
+pub fn len(px: f32, vh: f32) -> Val {
+    if crate::touch::touch_ui() {
+        Val::Vh(vh)
+    } else {
+        Val::Px(px)
+    }
+}
+
+/// Font size likewise: `px` on a laptop, `vh` percent of the window height on a phone.
+pub fn font(px: f32, vh: f32) -> bevy::text::FontSize {
+    if crate::touch::touch_ui() {
+        bevy::text::FontSize::Vh(vh)
+    } else {
+        bevy::text::FontSize::Px(px)
+    }
+}
+
+/// Marks a panel that scrolls under a dragging finger (the options do not fit a phone's height).
+#[derive(Component)]
+pub struct TouchScroll;
+
+/// Set while a finger that started on a scroll panel has moved far enough to be a scroll and not
+/// a tap; buttons then ignore the release.
+#[derive(Resource, Default)]
+pub struct TouchDrag {
+    pub moved: bool,
+    /// The touch id and its start position (window px) while one is held on a panel.
+    held: Option<(u64, Vec2)>,
+}
+
+/// Drags the scroll panels with a finger. Bevy has no touch scrolling of its own.
+pub fn touch_scroll(
+    touches: Res<Touches>,
+    windows: Query<&Window>,
+    ui_scale: Res<UiScale>,
+    mut drag: ResMut<TouchDrag>,
+    mut panels: Query<(&mut ScrollPosition, &ComputedNode, &UiGlobalTransform, &InheritedVisibility), With<TouchScroll>>,
+) {
+    let Ok(win) = windows.single() else { return };
+    let phys = win.scale_factor();
+    if let Some((id, start)) = drag.held {
+        let Some(t) = touches.get_pressed(id) else {
+            drag.held = None;
+            return;
+        };
+        if !drag.moved && (t.position() - start).length() > 10.0 {
+            drag.moved = true;
+        }
+        if drag.moved {
+            let dy = t.delta().y / ui_scale.0.max(0.1);
+            for (mut sp, node, tf, vis) in &mut panels {
+                if vis.get() && node.contains_point(*tf, start * phys) {
+                    sp.y = (sp.y - dy).max(0.0);
+                }
+            }
+        }
+        return;
+    }
+    for t in touches.iter_just_pressed() {
+        if panels.iter().any(|(_, node, tf, vis)| vis.get() && node.contains_point(*tf, t.position() * phys)) {
+            drag.held = Some((t.id(), t.position()));
+            drag.moved = false;
+        }
+    }
+}
 const PANEL: Color = Color::srgba(0.03, 0.04, 0.06, 0.92);
 const RED: Color = Color::srgb(0.86, 0.07, 0.10);
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Garage>().add_systems(Startup, room::build).add_systems(Update, ((toggle, click, apply).chain(), room::update.after(toggle)))
+    app.init_resource::<Garage>().init_resource::<TouchDrag>().add_systems(Startup, room::build).add_systems(Update, (touch_scroll, (toggle, click, apply).chain(), room::update.after(toggle)))
         .add_systems(PostUpdate, room::hide_world.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate));
 }
 
@@ -162,7 +241,9 @@ pub fn build(mut commands: Commands, ui: Res<Ui>, mut garage: ResMut<Garage>) {
     if std::env::var("GTI_GARAGE").is_ok() {
         *garage = Garage { open: true, shot: SHOT_PAINT, shot_gen: 0, paint: 2, finish: 1, rim: 2, rim_style: 2, kit: true, tint: 2, neon_on: true, neon: 1, power: 1.25, grip: 1.15 };
     }
-    let tf = |s: f32| TextFont { font: ui.font.clone().into(), font_size: bevy::text::FontSize::Px(s), ..default() };
+    let touch = crate::touch::touch_ui();
+    // Sizes: (laptop px, phone vh).
+    let tf = |s: f32| TextFont { font: ui.font.clone().into(), font_size: font(s, (s * 0.26).max(3.7)), ..default() };
     let root = commands
         .spawn((
             GaragePanel,
@@ -170,38 +251,45 @@ pub fn build(mut commands: Commands, ui: Res<Ui>, mut garage: ResMut<Garage>) {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
                 top: Val::Px(0.0),
-                width: Val::Px(PANEL_WIDTH),
+                width: if touch { Val::Percent(46.0) } else { Val::Px(PANEL_WIDTH) },
                 height: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
-                padding: UiRect::all(Val::Px(22.0)),
+                row_gap: len(8.0, 1.5),
+                padding: if touch { UiRect::axes(Val::Vh(2.5), Val::Vh(2.0)) } else { UiRect::all(Val::Px(22.0)) },
+                overflow: if touch { Overflow::scroll_y() } else { Overflow::DEFAULT },
                 ..default()
             },
+            ScrollPosition::default(),
             BackgroundColor(PANEL),
             Visibility::Hidden,
             GlobalZIndex(20),
         ))
         .id();
+    if touch {
+        commands.entity(root).insert(TouchScroll);
+    }
     commands.entity(root).with_children(|p| {
         p.spawn((Text::new("GARAGE"), tf(32.0), TextColor(Color::WHITE)));
-        p.spawn((Text::new("K or Esc to close · drag mouse or A/D to spin"), tf(14.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.6))));
+        p.spawn((Text::new(if touch { "Tap to choose · drag here to scroll · drag the car to spin" } else { "K or Esc to close · drag mouse or A/D to spin" }), tf(14.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.6))));
 
-        row(p, &tf, "Paint", PAINTS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Paint(i), Color::srgb_u8(r, g, b))).collect());
-        row(p, &tf, "Finish", FINISHES.iter().enumerate().map(|(i, _)| (Action::Finish(i), Color::srgb(0.3, 0.3, 0.34))).collect());
-        row(p, &tf, "Rims", RIMS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Rim(i), Color::srgb_u8(r, g, b))).collect());
-        row(p, &tf, &format!("Alloy ({})", ALLOYS.join(" / ")), (0..ALLOYS.len()).map(|i| (Action::RimStyle(i), Color::srgb(0.55, 0.56, 0.58))).collect());
-        row(p, &tf, "Window tint", TINTS.iter().enumerate().map(|(i, &(_, a))| (Action::Tint(i), Color::srgba(0.1, 0.12, 0.14, a))).collect());
-        row(p, &tf, "Neon", std::iter::once((Action::NeonToggle, Color::srgb(0.4, 0.4, 0.4))).chain(NEONS.iter().enumerate().map(|(i, &(_, r, g, b))| (Action::Neon(i), Color::srgb(r.min(1.0), g.min(1.0), b.min(1.0))))).collect());
+        row(p, &tf, "Paint", PAINTS.iter().enumerate().map(|(i, &(n, r, g, b))| (Action::Paint(i), Color::srgb_u8(r, g, b), n)).collect());
+        row(p, &tf, "Finish", FINISHES.iter().enumerate().map(|(i, &(n, ..))| (Action::Finish(i), Color::srgb(0.3, 0.3, 0.34), n)).collect());
+        row(p, &tf, "Rims", RIMS.iter().enumerate().map(|(i, &(n, r, g, b))| (Action::Rim(i), Color::srgb_u8(r, g, b), n)).collect());
+        row(p, &tf, &if touch { "Alloy".to_string() } else { format!("Alloy ({})", ALLOYS.join(" / ")) }, (0..ALLOYS.len()).map(|i| (Action::RimStyle(i), Color::srgb(0.55, 0.56, 0.58), ALLOYS[i])).collect());
+        row(p, &tf, "Window tint", TINTS.iter().enumerate().map(|(i, &(n, a))| (Action::Tint(i), Color::srgba(0.1, 0.12, 0.14, a), n)).collect());
+        row(p, &tf, "Neon", std::iter::once((Action::NeonToggle, Color::srgb(0.4, 0.4, 0.4), "On/off")).chain(NEONS.iter().enumerate().map(|(i, &(n, r, g, b))| (Action::Neon(i), Color::srgb(r.min(1.0), g.min(1.0), b.min(1.0)), n))).collect());
 
-        p.spawn(Node { margin: UiRect::top(Val::Px(6.0)), ..default() }).with_children(|r| {
+        p.spawn(Node { margin: UiRect::top(len(6.0, 1.0)), ..default() }).with_children(|r| {
             step_button(r, &tf, "Body kit on/off", Action::Kit);
         });
 
-        // Finish labels, since the swatches all look alike.
-        p.spawn((Text::new("Finish: Gloss / Metallic / Matte"), tf(13.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.5))));
+        // Finish labels, since the swatches all look alike (on a phone the buttons carry their names).
+        if !touch {
+            p.spawn((Text::new("Finish: Gloss / Metallic / Matte"), tf(13.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.5))));
+        }
 
-        p.spawn((Text::new("Tuning"), tf(20.0), TextColor(Color::WHITE), Node { margin: UiRect::top(Val::Px(10.0)), ..default() }));
-        p.spawn(Node { column_gap: Val::Px(8.0), align_items: AlignItems::Center, ..default() }).with_children(|r| {
+        p.spawn((Text::new("Tuning"), tf(20.0), TextColor(Color::WHITE), Node { margin: UiRect::top(len(10.0, 1.5)), ..default() }));
+        p.spawn(Node { column_gap: len(8.0, 1.5), row_gap: len(8.0, 1.5), flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Center, ..default() }).with_children(|r| {
             step_button(r, &tf, "Power -", Action::Power(-0.05));
             step_button(r, &tf, "Power +", Action::Power(0.05));
             step_button(r, &tf, "Grip -", Action::Grip(-0.05));
@@ -209,33 +297,46 @@ pub fn build(mut commands: Commands, ui: Res<Ui>, mut garage: ResMut<Garage>) {
         });
         p.spawn((TuneText, Text::new(""), tf(16.0), TextColor(Color::srgb(1.0, 0.82, 0.45))));
 
-        p.spawn(Node { margin: UiRect::top(Val::Px(10.0)), ..default() }).with_children(|r| {
+        p.spawn(Node { margin: UiRect::top(len(10.0, 1.5)), ..default() }).with_children(|r| {
             step_button(r, &tf, "Reset to stock", Action::Reset);
         });
+        if touch {
+            // Room under the last button, so it can be scrolled clear of the screen edge.
+            p.spawn(Node { height: Val::Vh(6.0), flex_shrink: 0.0, ..default() });
+        }
     });
 }
 
-/// A labelled row of clickable swatches.
-fn row(p: &mut ChildSpawnerCommands, tf: &impl Fn(f32) -> TextFont, label: &str, items: Vec<(Action, Color)>) {
-    p.spawn((Text::new(label), tf(16.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.85)), Node { margin: UiRect::top(Val::Px(6.0)), ..default() }));
-    p.spawn(Node { column_gap: Val::Px(6.0), flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..default() }).with_children(|rowp| {
-        for (action, col) in items {
-            rowp.spawn((
-                GButton(action),
-                Interaction::default(),
-                Node { width: Val::Px(30.0), height: Val::Px(26.0), border: UiRect::all(Val::Px(2.0)), ..default() },
-                BackgroundColor(col),
-                BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.35)),
-            ));
+/// A labelled row of clickable swatches. On a phone each is a 11 vh (43 css px) tap target, and the
+/// choices that look alike carry their names.
+fn row(p: &mut ChildSpawnerCommands, tf: &impl Fn(f32) -> TextFont, label: &str, items: Vec<(Action, Color, &str)>) {
+    let touch = crate::touch::touch_ui();
+    p.spawn((Text::new(label), tf(16.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.85)), Node { margin: UiRect::top(len(6.0, 1.0)), flex_shrink: 0.0, ..default() }));
+    p.spawn(Node { column_gap: len(6.0, 1.5), flex_wrap: FlexWrap::Wrap, row_gap: len(6.0, 1.5), flex_shrink: 0.0, ..default() }).with_children(|rowp| {
+        for (action, col, name) in items {
+            // Names go on the labelled kinds only (paint and rim colours are plain swatches).
+            let named = touch && !matches!(action, Action::Paint(_) | Action::Rim(_) | Action::Neon(_));
+            let mut node = Node { width: len(30.0, 11.0), height: len(26.0, 11.0), border: UiRect::all(len(2.0, 0.5)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() };
+            if named {
+                node.width = Val::Auto;
+                node.min_width = Val::Vh(11.0);
+                node.padding = UiRect::axes(Val::Vh(2.0), Val::Px(0.0));
+            }
+            let mut e = rowp.spawn((GButton(action), Interaction::default(), node, BackgroundColor(col), BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.35))));
+            if named {
+                e.with_children(|b| {
+                    b.spawn((Text::new(name), tf(14.0), TextColor(Color::WHITE)));
+                });
+            }
         }
     });
 }
 
 fn step_button(r: &mut ChildSpawnerCommands, tf: &impl Fn(f32) -> TextFont, label: &str, action: Action) {
-    r.spawn((GButton(action), Interaction::default(), Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)), border: UiRect::all(Val::Px(1.0)), ..default() }, BackgroundColor(Color::srgba(0.15, 0.17, 0.2, 1.0)), BorderColor::all(RED)))
-        .with_children(|b| {
-            b.spawn((Text::new(label), tf(14.0), TextColor(Color::WHITE)));
-        });
+    let node = Node { padding: UiRect::axes(len(10.0, 2.0), len(6.0, 0.0)), min_height: len(0.0, 11.0), border: UiRect::all(len(1.0, 0.4)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() };
+    r.spawn((GButton(action), Interaction::default(), node, BackgroundColor(Color::srgba(0.15, 0.17, 0.2, 1.0)), BorderColor::all(RED))).with_children(|b| {
+        b.spawn((Text::new(label), tf(14.0), TextColor(Color::WHITE)));
+    });
 }
 
 fn toggle(keys: Res<ButtonInput<KeyCode>>, mut garage: ResMut<Garage>) {
@@ -251,9 +352,25 @@ fn toggle(keys: Res<ButtonInput<KeyCode>>, mut garage: ResMut<Garage>) {
     }
 }
 
-fn click(inter: Query<(&Interaction, &GButton), Changed<Interaction>>, mut garage: ResMut<Garage>) {
-    for (i, b) in &inter {
-        if *i != Interaction::Pressed {
+/// True when a button counts as clicked this frame. On a laptop that is the press. On a phone the
+/// finger may be starting a scroll, so it is the release, unless the finger moved.
+pub fn clicked(i: Interaction, e: Entity, held: &mut Option<Entity>, drag: &TouchDrag) -> bool {
+    if !crate::touch::touch_ui() {
+        return i == Interaction::Pressed;
+    }
+    if i == Interaction::Pressed {
+        *held = Some(e);
+        return false;
+    }
+    *held == Some(e) && {
+        *held = None;
+        !drag.moved
+    }
+}
+
+fn click(inter: Query<(Entity, &Interaction, &GButton), Changed<Interaction>>, mut garage: ResMut<Garage>, drag: Res<TouchDrag>, mut held: Local<Option<Entity>>) {
+    for (e, i, b) in &inter {
+        if !clicked(*i, e, &mut held, &drag) {
             continue;
         }
         match b.0 {
