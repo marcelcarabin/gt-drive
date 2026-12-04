@@ -110,8 +110,101 @@ fn ui_scale(windows: Query<&Window>, mut scale: ResMut<UiScale>) {
     }
 }
 
+/// The HUD for a phone: every size below is in CSS pixels (what the finger sees) and divided by
+/// the UI scale to get UI points, so the pieces keep clear of the page's controls (steer pad
+/// bottom left, pedals bottom right, button row top middle; see index.html) at any phone size.
+/// Runs every frame but only writes a node when it changed. The SETTINGS button is built in
+/// settings.rs without a marker, so it is found by where it sits (top 290, right 24).
+#[allow(clippy::too_many_arguments)]
+fn hud_layout(
+    windows: Query<&Window>,
+    scale: Res<UiScale>,
+    mut nodes: Query<
+        (Entity, &mut Node, Option<&crate::StreetPanel>, Option<&crate::Help>, Option<&crate::InfoButton>, Option<&crate::MuteButton>, Option<&crate::DialRoot>, Option<&Children>),
+        Or<(With<crate::StreetPanel>, With<crate::Help>, With<crate::InfoButton>, With<crate::MuteButton>, With<crate::DialRoot>, With<GlobalZIndex>)>,
+    >,
+    mut fonts: Query<(&mut TextFont, Option<&crate::Street>), Or<(With<crate::Street>, With<crate::Area>, With<crate::Help>)>>,
+    mut kids: Query<&mut TextFont, (Without<crate::Street>, Without<crate::Area>, Without<crate::Help>)>,
+    mut dial_tf: Query<&mut UiTransform, With<crate::DialRoot>>,
+) {
+    let Ok(win) = windows.single() else { return };
+    let s = scale.0.max(0.1);
+    let (w, h) = (win.width(), win.height());
+    let u = |css: f32| Val::Px(css / s);
+    let m = 12.0; // margin from the screen edge
+    let mini = crate::MINI * s; // minimap size on screen
+    let btn_w = (mini - 6.0) / 2.0;
+    let btn_top = 8.0 + mini + 5.0;
+    // Where the page's pedals and steer pad end (index.html): the gauge sits in the gap between.
+    let steer_w = (w * 0.42).min(300.0);
+    let steer_h = (h * 0.30).min(120.0);
+    let brake_left = w - (26.0 + (w * 0.17).min(104.0)) - (w * 0.15).min(92.0);
+    let dial_css = crate::DIAL * s * 0.7;
+    let gap_mid = (14.0 + steer_w + brake_left) / 2.0;
+    let above_pad = 14.0 + steer_h + 8.0;
+    for (e, mut n, street, help, info, mute, dial, children) in &mut nodes {
+        let mut new = n.clone();
+        if street.is_some() {
+            new.top = u(8.0);
+            new.left = u(m);
+            new.max_width = u(135.0);
+        } else if help.is_some() {
+            new.left = u(m + 40.0 + 8.0);
+            new.bottom = u(above_pad);
+            // Wrap before the pedals.
+            new.max_width = u((brake_left - (m + 48.0) - 8.0).max(120.0));
+        } else if info.is_some() {
+            new.left = u(m);
+            new.bottom = u(above_pad);
+            new.width = u(40.0);
+            new.height = u(40.0);
+            new.border_radius = BorderRadius::MAX;
+        } else if mute.is_some() || (n.top == Val::Px(290.0) && n.right == Val::Px(24.0)) {
+            // SOUND and SETTINGS side by side under the minimap.
+            new.top = u(btn_top);
+            new.right = if mute.is_some() { u(m + btn_w + 6.0) } else { u(m) };
+            new.width = u(btn_w);
+            new.height = u(40.0);
+            new.padding = UiRect::all(Val::Px(2.0));
+            if let Some(ch) = children {
+                for c in ch.iter() {
+                    if let Ok(mut tf) = kids.get_mut(c) {
+                        tf.font_size = bevy::text::FontSize::Px(10.5 / s);
+                    }
+                }
+            }
+        } else if dial.is_some() {
+            // Shrunk to 70 % about its centre, which sits half a gauge up from the bottom edge.
+            new.right = Val::Auto;
+            new.left = Val::Px((gap_mid - crate::DIAL * s / 2.0) / s);
+            new.bottom = u(8.0 + dial_css / 2.0 - crate::DIAL * s / 2.0);
+            if let Ok(mut t) = dial_tf.get_mut(e) {
+                let want = Vec2::splat(0.7);
+                if t.scale != want {
+                    t.scale = want;
+                }
+            }
+        } else {
+            continue;
+        }
+        if *n != new {
+            *n = new;
+        }
+    }
+    for (mut tf, street) in &mut fonts {
+        // Street name 16 css px, district and help 12: readable on a phone, small enough to leave the road clear.
+        let want = bevy::text::FontSize::Px(if street.is_some() { 16.0 } else { 12.0 } / s);
+        if tf.font_size != want {
+            tf.font_size = want;
+        }
+    }
+}
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<TouchPad>()
         .add_systems(PreUpdate, bridge.after(bevy::input::InputSystems))
         .add_systems(Update, ui_scale);
+    if touch_ui() {
+        app.add_systems(Update, hud_layout.after(ui_scale));
+    }
 }

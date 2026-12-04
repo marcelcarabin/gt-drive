@@ -87,7 +87,8 @@ pub fn build(mut commands: Commands, ui: Res<Ui>, map: Res<MapRes>, mut meshes: 
         .filter_map(|&i| {
             let (_, lat, lon, _) = crate::LANDMARKS[i];
             let pin = crate::proj(lat, lon);
-            map.0.nearest_road(pin, 600.0).map(|(p, _, _)| p)
+            // Phones: skip checkpoints outside the cropped map (see touch::lite).
+            map.0.nearest_road(pin, 600.0).map(|(p, _, _)| p).filter(|p| !crate::touch::lite() || crate::map::in_lite_zone(*p))
         })
         .collect();
 
