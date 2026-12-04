@@ -118,6 +118,7 @@
       #loading .stage > div, #loading .stage svg { position: absolute; inset: 0; width: 100%; height: 100%; }
       #loading .stage .scroll { width: 200%; will-change: transform; animation: scroll linear infinite; }
       #loading .scroll svg { width: 100%; }
+      #loading .wait { visibility: hidden; }
       #loading .car { will-change: transform; animation: bob 0.55s ease-in-out infinite alternate; }
       #loading .stage > .wheel { position: absolute; inset: auto; width: 5.75%; height: 10.22%; will-change: transform;
         animation: spin 0.28s linear infinite; }
@@ -267,8 +268,12 @@
 
         // The real car, when a local render of the model exists (assets/local/splash-car.*, made by
         // assets/local/tools/render): replaces the drawn car. A missing file comes back as the page
-        // (SPA fallback), which fails to parse, so the drawn car stays.
-        ((window.gtiDefaults || {}).model === 'none' ? Promise.reject() : fetch('assets/local/splash-car.json')).then(r => r.json()).then(j => {
+        // (SPA fallback), which fails to parse, so the drawn car stays. The drawn car stays hidden
+        // while the render loads, so the old car never flashes up before the new one.
+        const noSplash = (window.gtiDefaults || {}).model === 'none';
+        const reveal = () => stage.querySelectorAll('.wait').forEach(el => el.classList.remove('wait'));
+        if (!noSplash) stage.querySelectorAll('.car, .wheel').forEach(el => el.classList.add('wait'));
+        (noSplash ? Promise.reject() : fetch('assets/local/splash-car.json')).then(r => r.json()).then(j => {
           const k = 142.2, rr = j.wheels.find(w => /RR/.test(w.name)), rf = j.wheels.find(w => /RF/.test(w.name));
           const yc = 760 - j.wheel_r * k, X = z => 787 + (z - rr.z) * k, Y = y => yc - (y - rr.y) * k;
           const tail = X(j.x0), nose = X(j.x1), hy = Y(0.55), ty = Y(0.73);
@@ -289,9 +294,11 @@
               el.style.cssText = `left:${(cx - d / 2) / 16}%;top:${(yc - d / 2) / 9}%;width:${d / 16}%;height:${d / 9}%`;
               el.innerHTML = '<img src="assets/local/splash-wheel.png" style="width:100%;height:100%;display:block">';
             });
+            reveal();
           };
+          img.onerror = reveal;
           img.src = 'assets/local/splash-car.png';
-        }).catch(() => {});
+        }).catch(reveal);
 
         // Progress: engine download 0-70%, engine start 70-78%, world 78-82%, car model 82-97%, ready 100%.
         const L = window.gtiLoad, fill = root.querySelector('.fill'), what = root.querySelector('.what'), pct = root.querySelector('.pct');

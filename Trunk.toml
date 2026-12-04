@@ -11,3 +11,7 @@ watch = ["src", "assets", "index.html", "Cargo.toml", "vendor"]
 address = "127.0.0.1"
 port = 8080
 open = false
+# No live reload. Trunk's reload script also reloads the page whenever its websocket drops and
+# reconnects (idle tab, sleep, network blip), which reset the game mid-drive. Refresh by hand
+# after a rebuild instead.
+no_autoreload = true

@@ -17,8 +17,8 @@ const G: f32 = 9.81;
 const BRAKE_G: f32 = 1.45;
 /// Tall fifth and sixth so the tuned engine runs on to 300 km/h.
 pub const RATIOS: [f32; 6] = [3.357, 2.087, 1.469, 1.098, 0.82, 0.677];
-/// Tuned engine: 40% more torque than the stock EA888 everywhere, so 40% more pull.
-const ENGINE_BOOST: f32 = 1.4;
+/// Tuned engine: 68% more torque than the stock EA888 everywhere (1.4 × 1.2 for +20% pull).
+const ENGINE_BOOST: f32 = 1.68;
 const REVERSE: f32 = 3.0;
 const FINAL: f32 = 3.65;
 pub const IDLE: f32 = 850.0;
@@ -26,7 +26,7 @@ pub const REDLINE: f32 = 6600.0;
 /// Air drag, N per (m/s)². With the gearing and the tuned engine this tops out just over 300 km/h.
 const DRAG: f32 = 0.28;
 /// Longitudinal grip of the driven wheels over `mu`: sets the launch, so 0-100 km/h.
-const TRACTION: f32 = 1.75;
+const TRACTION: f32 = 2.1;
 /// Lateral grip over `mu`. The front has less than the rear: mild understeer at the limit.
 const GRIP_FRONT: f32 = 1.04;
 const GRIP_REAR: f32 = 1.10;
@@ -595,7 +595,7 @@ mod tests {
         }
         println!("0-100 km/h: {t:.2} s in gear {}", car.gear);
         // 40% quicker than a stock GTI's ~6.6 s.
-        assert!((4.3..=5.0).contains(&t), "0-100 took {t:.2} s");
+        assert!((3.6..=4.2).contains(&t), "0-100 took {t:.2} s");
     }
 
     #[test]
@@ -619,7 +619,7 @@ mod tests {
         }
         let top = car.speed() * 3.6;
         println!("top speed: {top:.1} km/h in gear {gear}, 300 km/h after {t300:.1} s");
-        assert!((300.0..=315.0).contains(&top), "top speed {top:.1}");
+        assert!((300.0..=325.0).contains(&top), "top speed {top:.1}");
         assert_eq!((gear, changes), (6, 5));
         assert!(car.yaw_rate.abs() < 1e-3);
     }
