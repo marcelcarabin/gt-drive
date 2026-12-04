@@ -161,7 +161,8 @@
       /* Which buttons a screen needs: driving shows all; the map, garage and settings only Close. */
       #touch[data-mode=map] .drive, #touch[data-mode=garage] .drive, #touch[data-mode=settings] .drive { display: none !important; }
       #touch[data-mode=map] #t-close, #touch[data-mode=garage] #t-close, #touch[data-mode=settings] #t-close { display: flex !important; }
-      #touch[data-mode=garage] #t-close { left: auto; right: calc(14px + env(safe-area-inset-right)); transform: none; }
+      #touch[data-mode=map] #t-close, #touch[data-mode=garage] #t-close { left: auto; right: calc(14px + env(safe-area-inset-right)); transform: none; }
+      #touch[data-mode=map] #t-close { width: 76px; right: calc(8px + env(safe-area-inset-right)); }
       /* Portrait phone: ask for landscape. */
       #rotate { display: none; }
       @media (orientation: portrait) {

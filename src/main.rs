@@ -372,6 +372,11 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
             let pin = proj(*lat, *lon);
             let named = street.and_then(|n| on_street(map, pin, n)).filter(|s| s.0.distance(pin) < 500.0);
             let (p, d) = named.or_else(|| map.nearest_road(pin, 500.0).map(|(q, d, _)| (q, d)))?;
+            // Phones: the cropped map keeps whole roads, so a far place can still snap to the end of
+            // one; drop it rather than teleport into empty fields.
+            if touch::lite() && !map::in_lite_zone(p) {
+                return None;
+            }
             Some((name.to_string(), p, d))
         })
         .collect();
@@ -472,7 +477,8 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
 
     // HUD.
     let font = fonts.add(Font::from_bytes(include_bytes!("../assets/AlegreyaSans-Medium.ttf").to_vec()));
-    let view = MapView::of(map.min, map.max);
+    // Phones: the big map shows the phone world only (the cropped roads reach far past it).
+    let view = if touch::lite() { MapView::of(proj(45.760, 21.290) - 800.0, proj(45.700, 21.370) + 800.0) } else { MapView::of(map.min, map.max) };
     let map_image = images.add(map_picture(map, view));
     commands.insert_resource(Ui { font: font.clone(), map_image: map_image.clone(), view, show_map: false, show_help: !touch::touch_ui(), help_auto: true, camera: 0, spots: spots.clone(), frame: 0, mini_zoom: 1.0 });
     let tf = |size: f32| TextFont { font: font.clone().into(), font_size: bevy::text::FontSize::Px(size), ..default() };
@@ -485,7 +491,7 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
             p.spawn((Street, Text::new(""), tf(30.0), TextColor(Color::WHITE), shadow));
             p.spawn((Area, Text::new(""), tf(19.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.75)), shadow));
         });
-    commands.spawn((Help, Text::new(HELP), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.92)), Node { position_type: PositionType::Absolute, bottom: Val::Px(24.0), left: Val::Px(72.0), padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)), border_radius: BorderRadius::all(Val::Px(8.0)), ..default() }, BackgroundColor(PANEL)));
+    commands.spawn((Help, Text::new(if touch::touch_ui() { TOUCH_HELP } else { HELP }), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.92)), Node { position_type: PositionType::Absolute, bottom: Val::Px(24.0), left: Val::Px(72.0), padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)), border_radius: BorderRadius::all(Val::Px(8.0)), ..default() }, BackgroundColor(PANEL)));
     // Round "i" button, bottom left beside the help bar: shows or hides it, as the H key does.
     commands
         .spawn((
@@ -593,6 +599,8 @@ const MINI: f32 = 260.0;
 const MINI_METRES_PER_PX: f32 = 2.2;
 /// Width kept clear on the left of the big map for the list of places.
 const BIG_SIDE: f32 = 360.0;
+/// The help on a phone: the buttons, not keys.
+const TOUCH_HELP: &str = "GAS starts the engine and drives · BRAKE stops, then reverses · slide the pad to steer · H/BRAKE for drifts\nCAM changes the camera, drag the picture to look round · BACK looks behind · MAP shows places, tap one to go\nROAD puts the car back on the road · CAR opens the garage · DAY changes the light · i hides this help";
 const HELP: &str = "W or Enter starts the engine · Enter stops it · W/S gas, brake · A/D steer · Space handbrake\ndrag mouse to look · C camera · V look back · M map · [ ] minimap zoom · 1-9 places · 0 home · G set home\nT manual (Q/E shift) · R back on road · B time trial · K garage · L day/night · J rain · N mute · F full screen · O settings · H help";
 /// CC BY 4.0 attribution for the car model (assets/local/golf.glb): title, author, source,
 /// licence and that it was changed (GTI conversion: bumper, badges, plates, left-hand drive).
@@ -617,7 +625,7 @@ fn dial(commands: &mut Commands, tf: &impl Fn(f32) -> TextFont, shadow: TextShad
     let centred = |left: f32, top: f32, w: f32, h: f32| Node { position_type: PositionType::Absolute, left: Val::Px(left - w / 2.0), top: Val::Px(top - h / 2.0), width: Val::Px(w), height: Val::Px(h), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() };
     let half = DIAL / 2.0;
     commands
-        .spawn((Node { position_type: PositionType::Absolute, right: Val::Px(24.0), bottom: Val::Px(20.0), width: Val::Px(DIAL), height: Val::Px(DIAL), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(PANEL), BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.18))))
+        .spawn((DialRoot, Node { position_type: PositionType::Absolute, right: Val::Px(24.0), bottom: Val::Px(20.0), width: Val::Px(DIAL), height: Val::Px(DIAL), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(PANEL), BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.18))))
         .with_children(|d| {
             // Children sit inside the border.
             let c = half - 2.0;
@@ -647,6 +655,8 @@ fn dial(commands: &mut Commands, tf: &impl Fn(f32) -> TextFont, shadow: TextShad
         });
 }
 
+#[derive(Component)]
+struct DialRoot;
 #[derive(Component)]
 struct InfoButton;
 #[derive(Component)]
@@ -1514,7 +1524,9 @@ fn big_map(
     let click = if buttons.just_pressed(MouseButton::Left) { win.cursor_position() } else { tap };
     if let Some(cur) = click.map(|c| c / k) {
         let world = view.origin + (cur - at) / scale * view.scale;
-        if let Some((p, d, _)) = map.0.nearest_road(world, 300.0) {
+        // Reach 40 UI points round the finger, at least 300 m: the whole-map picture is ~30 m per point.
+        let reach = (40.0 * view.scale / scale).max(300.0);
+        if let Some((p, d, _)) = map.0.nearest_road(world, reach) {
             car.place(p, d.y.atan2(d.x));
             ui.show_map = false;
         }
