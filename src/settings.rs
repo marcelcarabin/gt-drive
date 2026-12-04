@@ -80,6 +80,13 @@ struct SettingsButton;
 struct Toggle(usize);
 #[derive(Component)]
 struct ToggleText(usize);
+/// The CREDITS button in the panel, and the credits it shows or hides.
+#[derive(Component)]
+struct CreditsButton;
+#[derive(Component)]
+struct CreditsText;
+#[derive(Resource, Default)]
+struct CreditsOpen(bool);
 
 pub fn plugin(app: &mut App) {
     let mut s = Settings::default();
@@ -88,7 +95,7 @@ pub fn plugin(app: &mut App) {
             *flag(&mut s, i) = v;
         }
     }
-    app.insert_resource(s).add_systems(Update, (build, input, show).chain());
+    app.insert_resource(s).init_resource::<CreditsOpen>().add_systems(Update, (build, input, show).chain());
 }
 
 /// Builds the panel and its top-right button once the HUD font exists.
@@ -124,7 +131,7 @@ fn build(mut commands: Commands, ui: Option<Res<Ui>>, mut done: Local<bool>) {
                 left: Val::Percent(50.0),
                 top: Val::Percent(50.0),
                 width: Val::Px(440.0),
-                margin: UiRect { left: Val::Px(-220.0), top: Val::Px(-150.0), ..default() },
+                margin: UiRect { left: Val::Px(-220.0), top: Val::Px(-230.0), ..default() },
                 padding: UiRect::all(Val::Px(22.0)),
                 row_gap: Val::Px(12.0),
                 flex_direction: FlexDirection::Column,
@@ -155,6 +162,23 @@ fn build(mut commands: Commands, ui: Option<Res<Ui>>, mut done: Local<bool>) {
                 });
             }
             p.spawn((Text::new("Click to switch · O or Esc closes · remembered in this browser"), tf(14.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.6))));
+            p.spawn((
+                CreditsButton,
+                Interaction::default(),
+                Node { align_self: AlignSelf::FlexStart, padding: UiRect::axes(Val::Px(14.0), Val::Px(6.0)), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::all(Val::Px(8.0)), ..default() },
+                BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12)),
+                BorderColor::all(GTI_RED),
+            ))
+            .with_children(|b| {
+                b.spawn((Text::new("CREDITS"), tf(16.0), TextColor(Color::WHITE)));
+            });
+            p.spawn((
+                CreditsText,
+                Text::new(format!("{}\n\nMap data © OpenStreetMap contributors (ODbL)", crate::CAR_CREDIT_LONG)),
+                tf(14.0),
+                TextColor(Color::srgba(1.0, 1.0, 1.0, 0.85)),
+                Node { display: Display::None, ..default() },
+            ));
         });
 }
 
@@ -164,6 +188,8 @@ fn input(
     mut settings: ResMut<Settings>,
     open_button: Query<&Interaction, (Changed<Interaction>, With<SettingsButton>)>,
     toggles: Query<(&Interaction, &Toggle), Changed<Interaction>>,
+    credits_button: Query<&Interaction, (Changed<Interaction>, With<CreditsButton>)>,
+    mut credits: ResMut<CreditsOpen>,
 ) {
     if (keys.just_pressed(KeyCode::KeyO) && !garage.open) || open_button.iter().any(|i| *i == Interaction::Pressed) {
         settings.open = !settings.open;
@@ -172,7 +198,11 @@ fn input(
         settings.open = false;
     }
     if !settings.open {
+        credits.0 = false;
         return;
+    }
+    if credits_button.iter().any(|i| *i == Interaction::Pressed) {
+        credits.0 = !credits.0;
     }
     for (i, t) in &toggles {
         if *i == Interaction::Pressed {
@@ -191,7 +221,15 @@ fn show(
     mut button: Query<&mut Visibility, (With<SettingsButton>, Without<SettingsPanel>)>,
     mut texts: Query<(&ToggleText, &mut Text)>,
     mut fills: Query<(&Toggle, &mut BackgroundColor)>,
+    credits: Res<CreditsOpen>,
+    mut credits_text: Query<&mut Node, With<CreditsText>>,
 ) {
+    if let Ok(mut n) = credits_text.single_mut() {
+        let d = if credits.0 { Display::Flex } else { Display::None };
+        if n.display != d {
+            n.display = d;
+        }
+    }
     if garage.open && settings.open {
         settings.open = false;
     }
