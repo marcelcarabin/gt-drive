@@ -1,6 +1,12 @@
 [build]
 target = "index.html"
 
+[watch]
+# Only real inputs trigger a rebuild + browser reload. Without this, trunk watches
+# the whole repo and screenshots, dist-* packs, .remember/ notes and git writes
+# reload the running game mid-drive.
+watch = ["src", "assets", "index.html", "Cargo.toml", "vendor"]
+
 [serve]
 address = "127.0.0.1"
 port = 8080
