@@ -193,6 +193,17 @@ pub struct Voice {
     fart: Band,
     /// Overrun crackle from the exhaust flames.
     pop: f32,
+    // Where the burp, pop and blow-off envelopes are heading: each swells to its peak in about
+    // 2 ms instead of jumping there, since a full-level step in one sample is a hard click.
+    burp_peak: f32,
+    pop_peak: f32,
+    blow_peak: f32,
+    // Per-block targets for the gains below, which glide towards them every sample: stepping a
+    // gain every 32 samples is a 1.4 kHz zipper buzz, loudest at the limiter and on a slide.
+    cut_t: f32,
+    throttle_t: f32,
+    slip_t: f32,
+    volume_t: f32,
     crackle: Band,
     thud: Band,
     // Turbo.
@@ -228,6 +239,13 @@ impl Voice {
             burp: 0.0,
             fart: Band::new(140.0, 3.0),
             pop: 0.0,
+            burp_peak: 0.0,
+            pop_peak: 0.0,
+            blow_peak: 0.0,
+            cut_t: 0.0,
+            throttle_t: 0.0,
+            slip_t: 0.0,
+            volume_t: 0.0,
             crackle: Band::new(1800.0, 0.9),
             thud: Band::new(90.0, 1.0),
             throttle: 0.0,
@@ -277,31 +295,31 @@ impl Voice {
             // A snap lift of the key with boost up opens the (recirculating, soft) blow-off valve.
             let pedal = Params::get(&p.pedal);
             if self.pedal - pedal > 0.5 && self.boost > 0.45 && self.blow < 0.05 {
-                self.blow = self.boost;
+                self.blow_peak = self.boost;
             }
             self.pedal = pedal;
-            // ~16 ms glide: a key press swells instead of thumping.
-            self.throttle += (throttle - self.throttle) * 0.02;
+            // ~37 ms glide (per sample, below): a key press swells instead of thumping.
+            self.throttle_t = throttle;
             // An upshift under load: the DSG cuts the ignition and the exhaust burps.
             let gear = Params::get(&p.gear);
             if gear > self.gear && gear > 1.0 && self.throttle > 0.6 && self.rpm > 3500.0 {
-                self.burp = 1.0;
+                self.burp_peak = 1.0;
             }
             self.gear = gear;
-            self.cut += (Params::get(&p.cut) - self.cut) * 0.3;
+            self.cut_t = Params::get(&p.cut);
             self.surface += (Params::get(&p.surface) - self.surface) * 0.05;
             let n = p.pop_n.load(Relaxed);
             if n != self.pop_n {
                 self.pop_n = n;
-                self.pop = Params::get(&p.pop_size).clamp(0.0, 1.2);
+                self.pop_peak = Params::get(&p.pop_size).clamp(0.0, 1.2);
             }
             // Off throttle the exhaust goes dull; on load it opens up.
             self.muffle.tune(900.0 + 1700.0 * self.throttle);
             // Wind rises in pitch with speed.
             self.wind.tune(450.0 + 9.0 * self.speed.abs(), 0.6);
             self.speed += (Params::get(&p.speed) - self.speed) * k;
-            self.slip += (Params::get(&p.slip) - self.slip) * 0.1;
-            self.volume += (Params::get(&p.volume) - self.volume) * 0.1;
+            self.slip_t = Params::get(&p.slip);
+            self.volume_t = Params::get(&p.volume);
             // Boost builds with load above about 1800 rpm, and falls away off throttle.
             let target = (self.throttle * ((self.rpm - 1700.0) / 1800.0).clamp(0.0, 1.0)).clamp(0.0, 1.0);
             // ~0.5 s of turbo lag on the way up.
@@ -315,6 +333,20 @@ impl Voice {
         self.n = self.n.wrapping_add(1);
         let white = self.noise.next();
         self.rpm += (self.rpm_in - self.rpm) * 0.0015;
+        // The same time constants the old per-block steps had, spread over every sample.
+        self.throttle += (self.throttle_t - self.throttle) * 0.00063;
+        self.cut += (self.cut_t - self.cut) * 0.011;
+        self.slip += (self.slip_t - self.slip) * 0.0033;
+        self.volume += (self.volume_t - self.volume) * 0.0033;
+        // Swell each one-shot envelope to its peak, then let it decay as before.
+        for (env, peak) in [(&mut self.burp, &mut self.burp_peak), (&mut self.pop, &mut self.pop_peak), (&mut self.blow, &mut self.blow_peak)] {
+            if *peak > 0.0 {
+                *env += (*peak - *env) * 0.012;
+                if *env >= *peak * 0.97 {
+                    *peak = 0.0;
+                }
+            }
+        }
 
         // ---- engine: four firings per two crank turns.
         self.cycle += self.rpm / 120.0 / RATE as f32;
@@ -360,7 +392,8 @@ impl Voice {
         // ---- DSG upshift burp and overrun crackle.
         let fart = self.fart.run(white) * self.burp * 1.6;
         self.burp *= 1.0 - 28.0 / RATE as f32;
-        let crack = (self.crackle.run(white) * 0.9 + self.thud.run(white) * 1.2) * self.pop;
+        // More thud and less fizz: a bang from the pipe, not a digital tick.
+        let crack = (self.crackle.run(white) * 0.6 + self.thud.run(white) * 1.6) * self.pop;
         self.pop *= 1.0 - 60.0 / RATE as f32;
 
         // ---- road and wind.
@@ -515,7 +548,8 @@ fn crash() -> Vec<f32> {
             let grit = lp.run(w) * 1.8 * (-t * 10.0).exp();
             let thump = (TAU * 62.0 * t + 2.0 * (-t * 30.0).exp()).sin() * (-t * 12.0).exp();
             let metal = ring.run(w) * 3.0 * (-t * 6.0).exp();
-            (grit + thump * 0.9 + metal * 0.5).clamp(-1.0, 1.0)
+            // Soft-limited with headroom: the hard clamp at full scale was audible distortion.
+            ((grit + thump * 0.9 + metal * 0.5) * 0.8).tanh()
         })
         .collect()
 }
@@ -605,6 +639,45 @@ mod tests {
         assert!(rms > 0.02 && rms < 0.6, "rms {rms}");
         if let Ok(path) = std::env::var("GTI_SOUND_WAV") {
             std::fs::write(path, &wav(&out).bytes[..]).unwrap();
+        }
+    }
+    /// Renders a drive with limiter bounce, upshifts, lifts with pops and a slide, at the game's
+    /// 60 fps parameter rate, for click hunting. GTI_SOUND_SCENE=path.wav writes it out.
+    #[test]
+    fn render_scene() {
+        let Ok(path) = std::env::var("GTI_SOUND_SCENE") else { return };
+        let p = Arc::new(Params::default());
+        Params::set(&p.volume, 0.9);
+        Params::set(&p.running, 1.0);
+        Params::set(&p.surface, 1.0);
+        let mut v = Voice::new(p.clone());
+        v.warm = 1.0;
+        let frame = RATE as usize / 60;
+        let mut out = Vec::new();
+        let (mut rpm, mut gear, mut lc) = (IDLE, 1.0f32, 0.0f32);
+        for f in 0..(60 * 14) {
+            let t = f as f32 / 60.0;
+            let pedal = if (2.0..9.0).contains(&t) || (10.5..12.0).contains(&t) { 1.0 } else { 0.0 };
+            if pedal > 0.5 { rpm += 2600.0 / 60.0 } else { rpm -= 1500.0 / 60.0 }
+            // Hold the limiter for 2 s in 2nd, then shift up.
+            if rpm > REDLINE { rpm = REDLINE - 150.0; lc = 0.08; }
+            lc = (lc - 1.0 / 60.0).max(0.0);
+            if t > 6.0 && gear < 2.0 { gear = 2.0; rpm = 4200.0; }
+            if t > 7.5 && gear < 3.0 { gear = 3.0; rpm = 4600.0; }
+            rpm = rpm.max(IDLE);
+            Params::set(&p.rpm, rpm);
+            Params::set(&p.pedal, pedal);
+            Params::set(&p.throttle, pedal);
+            Params::set(&p.gear, gear);
+            Params::set(&p.cut, if lc > 0.0 { 1.0 } else { 0.0 });
+            Params::set(&p.speed, t * 3.0);
+            Params::set(&p.slip, if (12.5..13.5).contains(&t) { 0.8 } else { 0.0 });
+            if pedal < 0.5 && t > 9.0 && f % 17 == 0 { Params::set(&p.pop_size, 1.0); p.pop_n.fetch_add(1, Relaxed); }
+            for _ in 0..frame { out.push(v.sample()); }
+        }
+        std::fs::write(&path, &wav(&out).bytes[..]).unwrap();
+        for (name, s) in [("start", start()), ("stop", stop()), ("crash", crash())] {
+            std::fs::write(path.replace(".wav", &format!("-{name}.wav")), &wav(&s).bytes[..]).unwrap();
         }
     }
 }

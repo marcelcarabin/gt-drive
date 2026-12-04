@@ -7,14 +7,17 @@ use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerD
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use std::f32::consts::FRAC_PI_2;
 
 // Wheel and exhaust positions in the car's local frame, mirrored from the model.
 const AXLE_F: f32 = 1.02;
 const AXLE_R: f32 = -1.56;
 const TRACK: f32 = 0.77;
-const EXHAUST_X: f32 = -2.212;
-const EXHAUST_Y: f32 = 0.275;
+// The tips of the GTI pipes on the shown model (assets/local tools/gti.py: from x -2.13, 0.14 m
+// long, centre 0.245 m up). The flames start here and burn backwards out of the pipe, not inside it.
+const EXHAUST_X: f32 = -2.27;
+const EXHAUST_Y: f32 = 0.245;
+/// Side length of the flame quad mesh.
+const FLAME_QUAD: f32 = 0.34;
 const EXHAUST_Z: [f32; 2] = [-0.56, 0.56];
 
 /// A single dark tyre mark on the road; fades out over its life.
@@ -43,8 +46,30 @@ struct Flame {
     life: f32,
     max: f32,
     size: f32,
-    /// Where on the car it burns (car frame), so it stays at the tailpipe at speed.
+    /// The pipe tip it burns from (car frame), so it stays at the tailpipe at speed.
     at: Vec3,
+}
+
+impl Flame {
+    /// Car-frame centre for the current size: pushed back out of the pipe by most of its radius,
+    /// so the flame burns behind the tip instead of half inside the bumper.
+    fn centre(&self, s: f32) -> Vec3 {
+        self.at - Vec3::X * (FLAME_QUAD * s * 0.4 + 0.01)
+    }
+}
+
+/// Where a flame of size `s` sits in the world, turned to face the camera: a round puff that
+/// reads the same from every side (crossed or fixed quads show as thin streaks edge-on).
+fn flame_transform(f: &Flame, s: f32, car: &Car, cam: Option<Vec3>) -> Transform {
+    let pos = body_frame(car).transform_point(f.centre(s));
+    let to_cam = cam.map(|c| c - pos).filter(|d| d.length_squared() > 1e-4).map(Vec3::normalize).unwrap_or(Vec3::NEG_X);
+    Transform::from_translation(pos).with_rotation(Quat::from_rotation_arc(Vec3::Y, to_cam)).with_scale(Vec3::splat(s))
+}
+
+/// The car body's frame in the world: heading, then the body's pitch and roll (as the model).
+fn body_frame(car: &Car) -> Transform {
+    Transform::from_translation(Vec3::new(car.pos.x, layer_road_top(), car.pos.y))
+        .with_rotation(Quat::from_rotation_y(-car.heading) * Quat::from_rotation_z(car.pitch) * Quat::from_rotation_x(car.roll))
 }
 
 /// Shared meshes for the effects.
@@ -111,7 +136,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
                 })
             })
             .collect(),
-        flame: meshes.add(Plane3d::default().mesh().size(0.34, 0.34)),
+        flame: meshes.add(Plane3d::default().mesh().size(FLAME_QUAD, FLAME_QUAD)),
         flame_mat,
     });
 }
@@ -197,30 +222,22 @@ fn skid_marks(
 
 /// Flame out of the exhaust when the throttle snaps shut at revs, and random bangs on a
 /// sustained overrun.
-fn exhaust_pops(car_q: Query<&Car>, fx: Res<FxAssets>, mut lift: ResMut<Lift>, time: Res<Time>, link: Option<Res<crate::sound::Link>>, mut commands: Commands) {
+fn exhaust_pops(car_q: Query<&Car>, cam_q: Query<&Transform, With<Camera3d>>, fx: Res<FxAssets>, mut lift: ResMut<Lift>, time: Res<Time>, link: Option<Res<crate::sound::Link>>, mut commands: Commands) {
     let Ok(car) = car_q.single() else { return };
-    let rot = Quat::from_rotation_y(-car.heading);
-    let base = Vec3::new(car.pos.x, layer_road_top(), car.pos.y);
+    let cam = cam_q.single().ok().map(|c| c.translation);
     // The raw pedal: the eased throttle never drops fast enough to read as a snap lift.
     let dropped = lift.prev - car.pedal;
     lift.prev = car.pedal;
 
-    let mut fire = |big: f32, commands: &mut Commands| {
+    let fire = |big: f32, commands: &mut Commands| {
         // Every flame is heard as a crackle from the exhaust.
         if let Some(link) = &link {
             link.pop(big);
         }
         for z in EXHAUST_Z {
-            let wp = base + rot * Vec3::new(EXHAUST_X, EXHAUST_Y, z);
-            commands.spawn((
-                Flame { life: 0.2, max: 0.2, size: big * 1.5, at: Vec3::new(EXHAUST_X, EXHAUST_Y, z) },
-                Mesh3d(fx.flame.clone()),
-                MeshMaterial3d(fx.flame_mat.clone()),
-                NotShadowCaster,
-                NotShadowReceiver,
-                // Stand the quad up and face it back along the car.
-                Transform::from_translation(wp).with_rotation(rot * Quat::from_rotation_z(FRAC_PI_2)),
-            ));
+            let f = Flame { life: 0.2, max: 0.2, size: big * 1.5, at: Vec3::new(EXHAUST_X, EXHAUST_Y, z) };
+            let t = flame_transform(&f, 0.05, car, cam);
+            commands.spawn((f, Mesh3d(fx.flame.clone()), MeshMaterial3d(fx.flame_mat.clone()), NotShadowCaster, NotShadowReceiver, t));
         }
     };
 
@@ -246,7 +263,8 @@ fn fade(
     fx: Res<FxAssets>,
     car_q: Query<&Car>,
     mut marks: Query<(Entity, &mut SkidMark, &mut MeshMaterial3d<StandardMaterial>)>,
-    mut flames: Query<(Entity, &mut Flame, &mut Transform)>,
+    mut flames: Query<(Entity, &mut Flame, &mut Transform), Without<Camera3d>>,
+    cam_q: Query<&Transform, (With<Camera3d>, Without<Flame>)>,
 ) {
     let dt = time.delta_secs();
     for (e, mut m, mut mat) in &mut marks {
@@ -269,13 +287,10 @@ fn fade(
         } else {
             // Flare up fast then shrink.
             let k = (f.life / f.max).clamp(0.0, 1.0);
-            let s = f.size * (0.5 + 0.9 * k) * (1.3 - k);
-            t.scale = Vec3::splat(s.max(0.05));
-            // Ride with the car.
+            let s = (f.size * (0.5 + 0.9 * k) * (1.3 - k)).max(0.05);
+            // Ride with the car, its body pitch and roll included, facing the camera.
             if let Some(car) = car {
-                let rot = Quat::from_rotation_y(-car.heading);
-                t.translation = Vec3::new(car.pos.x, layer_road_top(), car.pos.y) + rot * f.at;
-                t.rotation = rot * Quat::from_rotation_z(FRAC_PI_2);
+                *t = flame_transform(&f, s, car, cam_q.single().ok().map(|c| c.translation));
             }
         }
     }
