@@ -2982,6 +2982,13 @@ fn leaf_texture() -> Image {
 #[derive(Resource, Default)]
 pub struct MeshFeed(Vec<(AssetId<Mesh>, Mesh)>);
 
+impl MeshFeed {
+    /// Meshes still waiting to be uploaded.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
 /// Upload at most this many bytes of mesh data a frame (one mesh always goes, however big).
 const FEED_BYTES: usize = 12 << 20;
 
@@ -3035,7 +3042,10 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
     let map = &map.0;
     let mut tiles = Tiles::default();
     let clock = bevy::platform::time::Instant::now();
-    let lap = |what: &str, verts: usize| info!("world build: {what} at {:.2?}, {:.1}M vertices, heap {} MB", clock.elapsed(), verts as f64 / 1e6, heap_mb());
+    let lap = |what: &str, verts: usize| {
+        info!("world build: {what} at {:.2?}, {:.1}M vertices, heap {} MB", clock.elapsed(), verts as f64 / 1e6, heap_mb());
+        crate::touch::crumb(&format!("world build: {what}"));
+    };
 
     // A wide meadow under everything.
     let pad = 2200.0;

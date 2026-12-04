@@ -10,10 +10,30 @@ use std::sync::OnceLock;
 /// The page's touch state, as `steer,held keys,tapped keys` (key lists space separated).
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function gti_touch() { const t = window.gtiTouch; if (!t) return ''; const taps = t.taps.splice(0).join(' '); return `${t.steer || 0},${[...t.hold].join(' ')},${taps}`; }
-export function gti_mode(m) { if (window.gtiTouch) window.gtiTouch.setMode(m); }")]
+export function gti_mode(m) { if (window.gtiTouch) window.gtiTouch.setMode(m); }
+export function gti_crumb(s) { if (window.gtiCrumbsOff) return; try { localStorage.setItem('gtiCrumb', s); } catch (e) {} }")]
 extern "C" {
     fn gti_touch() -> String;
     fn gti_mode(mode: &str);
+    fn gti_crumb(s: &str);
+}
+
+/// Note how far loading got, so if the phone's browser kills the tab (out of memory) the
+/// reloaded page can say where it died (index.html shows it). Stops once the game is ready.
+pub fn crumb(what: &str) {
+    #[cfg(target_arch = "wasm32")]
+    gti_crumb(&format!("{what} · heap {} MB", crate::world::heap_mb()));
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = what;
+}
+
+/// Breadcrumbs for the first frames, where the world's meshes go to the GPU.
+fn frame_crumbs(mut n: Local<u32>, feed: Option<Res<crate::world::MeshFeed>>) {
+    *n += 1;
+    if *n <= 1200 && (*n < 10 || *n % 10 == 0) {
+        let left = feed.map_or(0, |f| f.len());
+        crumb(&format!("frame {} ({left} meshes to upload)", *n));
+    }
 }
 
 /// Phones get a smaller world (Moșnița Veche and Moșnița Nouă only) and no shadows, so the game
@@ -202,7 +222,7 @@ fn hud_layout(
 pub fn plugin(app: &mut App) {
     app.init_resource::<TouchPad>()
         .add_systems(PreUpdate, bridge.after(bevy::input::InputSystems))
-        .add_systems(Update, ui_scale);
+        .add_systems(Update, (ui_scale, frame_crumbs));
     if touch_ui() {
         app.add_systems(Update, hud_layout.after(ui_scale));
     }

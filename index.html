@@ -206,6 +206,7 @@
         box-shadow: 0 0 12px rgba(225, 37, 27, 0.9); transition: width 0.35s ease; }
       #loading .status { display: flex; justify-content: space-between; font-size: 14px; color: #d8cbc4; font-variant-numeric: tabular-nums; }
       #loading .tip { margin-top: 18px; font-size: 14px; color: #a99aa6; min-height: 1.3em; transition: opacity 0.4s; }
+      #loading .crumb { margin-top: 10px; font-size: 12px; color: #e0a060; }
       #loading .tip b { color: #f3ece6; font-weight: 600; }
     </style>
   </head>
@@ -478,8 +479,20 @@
           // Never hang on the splash: give up waiting a minute after the game started.
           if (!ready && canvasAt && performance.now() - canvasAt > 60000) finish();
         }, 250);
+        // The last load died (a phone browser drops a tab that runs out of memory and reloads it):
+        // say how far it got, from the breadcrumbs the game leaves as it loads (touch.rs crumb).
+        let lastCrumb = null;
+        try { lastCrumb = localStorage.getItem('gtiCrumb'); localStorage.removeItem('gtiCrumb'); } catch (e) {}
+        if (lastCrumb) {
+          const c = document.createElement('div');
+          c.className = 'crumb';
+          c.textContent = 'Last load stopped at: ' + lastCrumb;
+          root.querySelector('.status').after(c);
+        }
         function finish() {
           if (ready) return;
+          window.gtiCrumbsOff = true;
+          try { localStorage.removeItem('gtiCrumb'); } catch (e) {}
           ready = true; update(); clearInterval(timer); clearInterval(tipTimer);
           setTimeout(() => { root.classList.add('gone'); document.querySelector('canvas')?.focus(); setTimeout(() => root.remove(), 1000); }, 350);
         }
