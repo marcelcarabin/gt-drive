@@ -298,7 +298,14 @@ impl Map {
     /// if any point is kept), with its own grids. Props are built on the villages' crop.
     pub fn crop(&self, keep: impl Fn(Vec2) -> bool) -> Map {
         let any = |pts: &[Vec2]| pts.iter().any(|p| keep(*p));
-        let roads = self.roads.iter().filter(|r| any(&r.pts)).cloned().collect();
+        // Phones: roads are cut at the edge (one point past it, so they run on out of sight)
+        // instead of kept whole: a long road touching the zone made the world (and the ground
+        // and verges built along it) reach kilometres out.
+        let roads = if crate::touch::lite() {
+            self.roads.iter().flat_map(|r| clip_road(r, &keep)).collect()
+        } else {
+            self.roads.iter().filter(|r| any(&r.pts)).cloned().collect()
+        };
         let buildings = self.buildings.iter().filter(|b| keep((b.min + b.max) * 0.5)).cloned().collect();
         let water = self.water.iter().filter(|w| any(w)).cloned().collect();
         let rivers = self.rivers.iter().filter(|(_, w)| any(w)).cloned().collect();
@@ -532,9 +539,42 @@ pub fn in_detail_zone(p: Vec2) -> bool {
     in_box(p, &DETAIL_ZONES, 0.0)
 }
 
+/// The built-up parts of Moșnița Veche (with Tineret) and Moșnița Nouă (with Europa and Serena),
+/// south, west, north, east. Tighter than `VILLAGES`, whose Moșnița Veche box (made for the
+/// countryside) also takes in Ghiroda, Plopi, Bucovăț, Albina and the edge of Timișoara: with
+/// those the phone world had ~9200 detailed houses and needed 2.6 GB of wasm heap.
+const LITE: [(f64, f64, f64, f64); 2] = [
+    (45.7283, 21.311, 45.7495, 21.345), // Moșnița Veche
+    (45.7010, 21.281, 45.7345, 21.336), // Moșnița Nouă
+];
+
+/// The kept stretches of `r`: each run of points `keep` says yes to, plus one point either side.
+fn clip_road(r: &Road, keep: &impl Fn(Vec2) -> bool) -> Vec<Road> {
+    let n = r.pts.len();
+    let inside: Vec<bool> = r.pts.iter().map(|p| keep(*p)).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if !inside[i] {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j + 1 < n && inside[j + 1] {
+            j += 1;
+        }
+        let (a, b) = (i.saturating_sub(1), (j + 1).min(n - 1));
+        if b > a {
+            out.push(Road { pts: r.pts[a..=b].to_vec(), ..r.clone() });
+        }
+        i = j + 1;
+    }
+    out
+}
+
 /// The phone world (touch::lite): Moșnița Veche and Moșnița Nouă with 800 m of fields round them.
 pub fn in_lite_zone(p: Vec2) -> bool {
-    in_box(p, &VILLAGES[..2], 800.0)
+    in_box(p, &LITE, 800.0)
 }
 
 /// Is `p` in one of the villages or the farmland round it?

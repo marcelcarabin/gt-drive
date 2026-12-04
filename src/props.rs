@@ -57,6 +57,11 @@ fn hash(a: u64) -> u64 {
 }
 
 /// A seed from a position (to half a metre) and what is being decided there.
+/// The phone world (see touch::lite): the same props, built cheaper. They were 8M vertices.
+fn lite() -> bool {
+    crate::touch::lite()
+}
+
 fn seed_at(p: Vec2, salt: u64) -> u64 {
     let (x, y) = ((p.x * 2.0).round() as i64 as u64, (p.y * 2.0).round() as i64 as u64);
     hash(hash(x ^ salt.wrapping_mul(0x1000_0001)) ^ y)
@@ -335,6 +340,10 @@ impl Mb {
             let out = (p[i] + p[j]) / 2.0 - a;
             self.face([p[i], p[j], q[j], q[i]], out, col);
         }
+        // Phones: open ends (two fans of six points each; too small to see).
+        if lite() {
+            return;
+        }
         self.fan(a, &p, -d, shade(col, 1.25));
         self.fan(b, &q, d, shade(col, 1.25));
     }
@@ -380,18 +389,19 @@ impl Mb {
 
     /// A hanging wire from `a` to `b`: two crossed ribbons following the sag.
     fn wire(&mut self, a: Vec3, b: Vec3, sag: f32, thick: f32, col: [f32; 4]) {
-        const N: u32 = 6;
+        // Phones: one upright ribbon in four pieces.
+        let (n_steps, ribbons): (u32, usize) = if lite() { (4, 1) } else { (6, 2) };
         let d = b - a;
         let side = Vec3::new(-d.z, 0.0, d.x).normalize_or_zero();
-        for (off, n) in [(Vec3::Y * thick, side), (side * thick, Vec3::Y)] {
+        for (off, n) in [(Vec3::Y * thick, side), (side * thick, Vec3::Y)].into_iter().take(ribbons) {
             let first = self.pos.len() as u32;
-            for i in 0..=N {
-                let t = i as f32 / N as f32;
+            for i in 0..=n_steps {
+                let t = i as f32 / n_steps as f32;
                 let p = a + d * t - Vec3::Y * (sag * 4.0 * t * (1.0 - t));
                 self.v(p - off, n, col);
                 self.v(p + off, n, col);
             }
-            for i in 0..N {
+            for i in 0..n_steps {
                 let k = first + i * 2;
                 self.idx.extend_from_slice(&[k, k + 2, k + 3, k, k + 3, k + 1]);
             }
@@ -412,10 +422,20 @@ impl Mb {
         m.insert_indices(Indices::U32(self.idx));
         // Normals, colours, texture coordinates and indices packed to save memory.
         // Positions stay as floats: with Bevy 0.20.1's packed positions nothing drew.
-        let packing = MeshCompressionArgs {
-            compress_indices: true,
-            quantize_attributes: vec![(Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Unorm16)].into(),
-            compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL | MeshAttributeCompressionFlags::COMPRESS_UV0,
+        // Phones pack in pieces that are joined up (`Tiles::at`): 32-bit indices, and texture
+        // coordinates left as floats, as each piece would get its own range.
+        let packing = if lite() {
+            MeshCompressionArgs {
+                compress_indices: false,
+                quantize_attributes: vec![(Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Unorm16)].into(),
+                compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL,
+            }
+        } else {
+            MeshCompressionArgs {
+                compress_indices: true,
+                quantize_attributes: vec![(Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Unorm16)].into(),
+                compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL | MeshAttributeCompressionFlags::COMPRESS_UV0,
+            }
         };
         // On failure Bevy hands the mesh back; it still draws, only bigger.
         Some(m.compressed_mesh(&packing).unwrap_or_else(|(m, errors)| {
@@ -438,12 +458,62 @@ enum Layer {
     Car,
 }
 
+impl Layer {
+    /// Drawn with the fence picture or the leaf texture.
+    fn textured(self) -> bool {
+        matches!(self, Layer::Fence | Layer::Leaf)
+    }
+}
+
 #[derive(Default)]
-struct Tiles(HashMap<((i32, i32), Layer), Mb>);
+struct Tiles {
+    open: HashMap<((i32, i32), Layer), Mb>,
+    /// Phones: what has been packed of each tile and layer so far (see `at`).
+    packed: HashMap<((i32, i32), Layer), Mesh>,
+}
+
+/// Phones: a builder is packed onto its tile's mesh once it holds this many vertices.
+const CHUNK: usize = 8192;
 
 impl Tiles {
     fn at(&mut self, p: Vec2, l: Layer) -> &mut Mb {
-        self.0.entry((cell(p, TILE), l)).or_default()
+        let key = (cell(p, TILE), l);
+        // Phones: loose vertices take ~80 bytes each (with the growing room), packed ones ~30.
+        // Packing as we go kept ~150 MB of the wasm heap from being needed all at once.
+        if lite() && self.open.get(&key).is_some_and(|b| b.pos.len() >= CHUNK) {
+            let full = self.open.remove(&key).unwrap_or_default();
+            self.pack(key, full);
+        }
+        self.open.entry(key).or_default()
+    }
+
+    fn pack(&mut self, key: ((i32, i32), Layer), b: Mb) {
+        let Some(mesh) = b.mesh(key.1.textured()) else { return };
+        match self.packed.entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                if let Err(err) = e.get_mut().merge(&mesh) {
+                    warn_once!("props: mesh not merged: {err:?}");
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(mesh);
+            }
+        }
+    }
+
+    /// Every tile's finished mesh, by layer.
+    fn finish(mut self) -> Vec<(Layer, Mesh)> {
+        let open = std::mem::take(&mut self.open);
+        let mut out = Vec::new();
+        for (key, b) in open {
+            if lite() {
+                self.pack(key, b);
+            } else if let Some(m) = b.mesh(key.1.textured()) {
+                out.push((key.1, m));
+            }
+        }
+        out.extend(self.packed.into_iter().map(|(key, m)| (key.1, m)));
+        out
     }
 }
 
@@ -764,7 +834,7 @@ fn utility_poles(site: &mut Site, tiles: &mut Tiles) -> (usize, usize, Vec<Vec2>
             placed.push(p);
             let seed = seed_at(p, 2);
             let b = tiles.at(p, Layer::Solid);
-            b.post(p, POLE_H, 0.18, 0.105, 7, shade(concrete, 0.9 + 0.2 * hf(seed)));
+            b.post(p, POLE_H, 0.18, 0.105, if lite() { 5 } else { 7 }, shade(concrete, 0.9 + 0.2 * hf(seed)));
             let across = v3(right, 0.0);
             b.block(v3(p, POLE_H - 0.3), across, Vec3::new(0.62, 0.05, 0.05), arm);
             if n % 2 == 0 && off_home_plot(site.home, p, 2.0) {
@@ -920,6 +990,8 @@ fn foliage(m: &mut Mb, mesh: &(Vec<Vec3>, Vec<[usize; 3]>), c: Vec3, radius: Vec
 
 /// Small bright points (fruit, flowers) dotted over a ball of radius `r` at `c`.
 fn dots(m: &mut Mb, c: Vec3, r: Vec3, n: u64, size: f32, col: [f32; 4], seed: u64) {
+    // Phones: a third of them, a little bigger.
+    let (n, size) = if lite() { (n.div_ceil(3), size * 1.3) } else { (n, size) };
     for k in 0..n {
         let s = hash(seed ^ (k << 7));
         let a = hf(s) * TAU;
@@ -931,6 +1003,11 @@ fn dots(m: &mut Mb, c: Vec3, r: Vec3, n: u64, size: f32, col: [f32; 4], seed: u6
         let w = out.cross(u);
         let tip = p + out * size;
         let base = [p + u * size, p - u * size * 0.5 + w * size * 0.87, p - u * size * 0.5 - w * size * 0.87];
+        // Phones: one flat triangle a dot.
+        if lite() {
+            m.tri(base[0], base[1], base[2], out, col);
+            continue;
+        }
         for i in 0..3 {
             let (a, b) = (base[i], base[(i + 1) % 3]);
             m.tri(tip, a, b, (tip + a + b) / 3.0 - p, col);
@@ -979,8 +1056,8 @@ fn fruit_tree(tiles: &mut Tiles, balls: &Balls, p: Vec2, seed: u64) {
     let s = 0.82 + 0.4 * hf(seed);
     let bark = srgb(96, 74, 56);
     let wood = tiles.at(p, Layer::Solid);
-    wood.post(p, 1.5 * s, 0.12 * s, 0.09 * s, 6, bark);
-    if hf(seed ^ 1) < 0.6 {
+    wood.post(p, 1.5 * s, 0.12 * s, 0.09 * s, if lite() { 4 } else { 6 }, bark);
+    if hf(seed ^ 1) < 0.6 && !lite() {
         // Limewashed against sun and insects, the village habit.
         wood.post(p, 0.75 * s, 0.128 * s, 0.118 * s, 6, srgb(228, 226, 216));
     }
@@ -996,7 +1073,9 @@ fn fruit_tree(tiles: &mut Tiles, balls: &Balls, p: Vec2, seed: u64) {
     for k in 0..3u64 {
         let a = Vec2::from_angle(hf(seed ^ 4) * TAU + k as f32 * 2.1);
         let tip = fork + Vec3::new(a.x * 0.65, 0.7 + 0.35 * hf(seed ^ (5 + k)), a.y * 0.65) * s;
-        tiles.at(p, Layer::Solid).beam(fork, tip, 0.045 * s, bark);
+        if !lite() {
+            tiles.at(p, Layer::Solid).beam(fork, tip, 0.045 * s, bark);
+        }
         let r = Vec3::new(0.95, 0.74, 0.95) * s * (0.85 + 0.3 * hf(seed ^ (9 + k)));
         foliage(tiles.at(p, Layer::Leaf), &balls.fine, tip, r, 0.0, shade(leaf, 0.92 + 0.08 * k as f32), seed ^ (k * 77));
         dots(tiles.at(p, Layer::Small), tip, r * 0.98, fruits / 3, 0.055, fruit, seed ^ (k * 13));
@@ -1005,7 +1084,7 @@ fn fruit_tree(tiles: &mut Tiles, balls: &Balls, p: Vec2, seed: u64) {
 
 /// A clipped hedge from `a` to `b`: a rounded body with a ragged surface.
 fn hedge(tiles: &mut Tiles, a: Vec2, b: Vec2, tall: f32, seed: u64) {
-    const STEPS: u32 = 4;
+    let steps: u32 = if lite() { 2 } else { 4 };
     // The cross-section: (across, up) as shares of the half-width and height.
     const SHAPE: [(f32, f32); 6] = [(-0.8, 0.0), (-1.0, 0.55), (-0.62, 0.97), (0.62, 0.97), (1.0, 0.55), (0.8, 0.0)];
     let col = shade(srgb(70, 112, 48), 0.9 + 0.25 * hf(seed));
@@ -1013,8 +1092,8 @@ fn hedge(tiles: &mut Tiles, a: Vec2, b: Vec2, tall: f32, seed: u64) {
     let m = tiles.at((a + b) / 2.0, Layer::Leaf);
     let first = m.pos.len() as u32;
     let n = SHAPE.len() as u32;
-    for i in 0..=STEPS {
-        let p = a.lerp(b, i as f32 / STEPS as f32);
+    for i in 0..=steps {
+        let p = a.lerp(b, i as f32 / steps as f32);
         for (k, (x, y)) in SHAPE.iter().enumerate() {
             // Lumps follow the position, so neighbouring panels meet.
             let h = seed_at(p, 40 + k as u64);
@@ -1024,14 +1103,14 @@ fn hedge(tiles: &mut Tiles, a: Vec2, b: Vec2, tall: f32, seed: u64) {
             *m.uv.last_mut().unwrap() = [(at.x + at.z * 0.57) / 0.9, (at.y + at.z * 0.42) / 0.9];
         }
     }
-    for i in 0..STEPS {
+    for i in 0..steps {
         for k in 0..n - 1 {
             let q = first + i * n + k;
             m.idx.extend_from_slice(&[q, q + n, q + n + 1, q, q + n + 1, q + 1]);
         }
     }
     // Close both ends.
-    for ring in [first, first + STEPS * n] {
+    for ring in [first, first + steps * n] {
         for k in 1..n - 1 {
             m.idx.extend_from_slice(&[ring, ring + k, ring + k + 1]);
         }
@@ -1048,7 +1127,7 @@ fn shed(tiles: &mut Tiles, p: Vec2, axis: Vec2, seed: u64) {
     let m = tiles.at(p, Layer::Solid);
     m.block(v3(p, h / 2.0), v3(u, 0.0), Vec3::new(half.x, h / 2.0, half.y), boards);
     // Batten lines on the long walls, a door and a little window.
-    for side in [-1.0f32, 1.0] {
+    for side in [-1.0f32, 1.0].into_iter().filter(|_| !lite()) {
         let n = v * side;
         let mut x = -half.x + 0.2;
         while x < half.x {
@@ -1104,6 +1183,11 @@ fn pergola(tiles: &mut Tiles, balls: &Balls, p: Vec2, axis: Vec2, seed: u64) {
 /// Split firewood stacked against the winter.
 fn woodpile(tiles: &mut Tiles, p: Vec2, axis: Vec2, seed: u64) {
     let m = tiles.at(p, Layer::Small);
+    // Phones: one stack (the 15 logs were 480 vertices).
+    if lite() {
+        m.block(v3(p, 0.31), v3(axis, 0.0), Vec3::new(0.66, 0.31, 0.32), shade(srgb(150, 112, 72), 0.85 + 0.2 * hf(seed)));
+        return;
+    }
     for row in 0..3 {
         let n = 6 - row;
         for k in 0..n {
@@ -1273,6 +1357,19 @@ fn fence_panel(tiles: &mut Tiles, a: Vec2, b: Vec2, plot: Plot) {
     let u = (a.distance(b) / 2.5).min(1.08);
     let colour = plot.colour();
     let m = tiles.at(mid, Layer::Fence);
+    if lite() {
+        // Phones: two faces of the post (8 vertices; the box was 20 of a panel's 24).
+        let (row, y, post) = match plot.style {
+            Mesh => (0, (0.1, 1.5), (0.045, 1.56, 0.85)),
+            Iron => (1, (0.0, 1.62), (0.15, 1.72, 1.0)),
+            Concrete => (2, (0.06, 1.58), (0.09, 1.64, 0.85)),
+            Sheet => (3, (0.12, 1.56), (0.065, 1.64, 0.65)),
+            _ => (4, (0.06, 1.42), (0.06, 1.44, 0.7)),
+        };
+        post_faces(m, a, (b - a).normalize_or_zero(), post.0, post.1, shade(colour, post.2));
+        m.panel(a, b, y.0, y.1, row, u, colour);
+        return;
+    }
     match plot.style {
         Mesh => {
             m.block(v3(a, 0.78), along, Vec3::new(0.045, 0.78, 0.045), shade(colour, 0.85));
@@ -1298,6 +1395,17 @@ fn fence_panel(tiles: &mut Tiles, a: Vec2, b: Vec2, plot: Plot) {
     }
 }
 
+/// Phones: a square post `half` wide at `p` on a fence line running along `along`, as just the
+/// two faces that look along the line: driving down a street, those are the ones in view (its
+/// faces towards the street and the yard are seen edge-on, and lie in the panel's own plane).
+fn post_faces(m: &mut Mb, p: Vec2, along: Vec2, half: f32, h: f32, col: [f32; 4]) {
+    let (u, n) = (along * half, along.perp() * half);
+    for side in [-1.0f32, 1.0] {
+        let q = p + u * side;
+        m.face([v3(q - n, 0.0), v3(q + n, 0.0), v3(q + n, h), v3(q - n, h)], v3(u * side, 0.0), col);
+    }
+}
+
 /// A post or pillar that ends a run of fence or flanks a gate.
 fn pillar(tiles: &mut Tiles, p: Vec2, along: Vec2, plot: Plot, tall: f32) {
     let (colour, half) = plot.pillar();
@@ -1305,8 +1413,13 @@ fn pillar(tiles: &mut Tiles, p: Vec2, along: Vec2, plot: Plot, tall: f32) {
     let f = v3(along, 0.0);
     let masonry = half > 0.15;
     let h = if masonry { tall } else { tall - 0.15 };
+    // Phones: a thin post is two faces, like the panel posts.
+    if lite() && !masonry {
+        post_faces(m, p, along, half, h, colour);
+        return;
+    }
     m.block(v3(p, h / 2.0), f, Vec3::new(half, h / 2.0, half), colour);
-    if masonry {
+    if masonry && !lite() {
         m.block(v3(p, h + 0.04), f, Vec3::new(half + 0.05, 0.04, half + 0.05), shade(colour, 0.72));
     }
 }
@@ -2456,12 +2569,13 @@ pub fn build(mut commands: Commands, trunks: Option<Res<crate::world::TreeTrunks
     });
 
     let mut triangles = [0usize; 6];
-    let draws = tiles.0.len();
+    let finished = tiles.finish();
+    let draws = finished.len();
+    let mut feed = crate::world::MeshFeed::default();
     let mut vertices = 0;
-    for ((_, layer), b) in tiles.0 {
-        triangles[layer as usize] += b.idx.len() / 3;
-        vertices += b.pos.len();
-        let Some(mesh) = b.mesh(matches!(layer, Layer::Fence | Layer::Leaf)) else { continue };
+    for (layer, mesh) in finished {
+        triangles[layer as usize] += mesh.indices().map_or(0, |i| i.len() / 3);
+        vertices += mesh.count_vertices();
         // Small things drop out sooner. Distances are to the middle of each tile's mesh.
         let (mat, far) = match layer {
             Layer::Solid => (matte.clone(), 1500.0),
@@ -2471,7 +2585,7 @@ pub fn build(mut commands: Commands, trunks: Option<Res<crate::world::TreeTrunks
             Layer::Leaf => (leaf.clone(), 800.0),
             Layer::Car => (gloss.clone(), 900.0),
         };
-        let mut e = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat)));
+        let mut e = commands.spawn((Mesh3d(feed.add(&mut meshes, mesh)), MeshMaterial3d(mat)));
         // VisibilityRange (LOD culling) drives Bevy's broken binding-14 layout on WebGL2, which
         // quits the renderer. On native use it; on the web do the same distance cull on the CPU
         // (WebCull) so far tiles stop drawing and the frame rate holds.
@@ -2483,6 +2597,7 @@ pub fn build(mut commands: Commands, trunks: Option<Res<crate::world::TreeTrunks
             e.insert(NotShadowCaster);
         }
     }
+    feed.start(&mut commands);
     info!(
         "props: {poles} poles ({lamps} lamps), {panels} fence panels, {gates} gates, {fruit} fruit trees, {sheds} sheds, {arbours} arbours, {} parked cars ({on_drives} on drives), {stops} bus stops, signs: {villages} village, {humps} hump/crossing, {names} street-name posts, {give_way} give way; {draws} meshes, {vertices} vertices, triangles solid/small/wire/fence/leaf/car {triangles:?}, built in {:.2?}",
         cars.cars.len(),

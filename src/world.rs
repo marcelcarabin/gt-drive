@@ -7,7 +7,7 @@ use crate::map::*;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::NotShadowCaster;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::{AttributeQuantization, Indices, MeshAttributeCompressionFlags, MeshCompressionArgs, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::{HashMap, HashSet};
@@ -33,6 +33,13 @@ fn land_y(k: LandKind) -> f32 {
         LandKind::Forest => 0.05,
         LandKind::Parking | LandKind::Pitch => 0.06,
     }
+}
+
+/// The phone world (see touch::lite): the same streets and houses, with less of the small
+/// detail a phone screen can't show. The whole lite world was 26M vertices and 2.2 GB of wasm
+/// heap; a phone's browser tab gets about 1-1.5 GB in all.
+fn lite() -> bool {
+    crate::touch::lite()
 }
 
 /// The wasm heap's size in MB (0 off the web), for the build logs.
@@ -164,7 +171,7 @@ impl Builder {
                 continue;
             }
             let n = ((s[1] - s[0]) / len).perp();
-            let steps = (len / 2.8).ceil().max(1.0) as usize;
+            let steps = (len / if lite() { 6.0 } else { 2.8 }).ceil().max(1.0) as usize;
             for i in 0..=steps {
                 let c = s[0].lerp(s[1], i as f32 / steps as f32);
                 let (l, r) = (c + n * h, c - n * h);
@@ -259,7 +266,21 @@ impl Builder {
         m.insert_attribute(Mesh::ATTRIBUTE_COLOR, me.col);
         m.insert_attribute(Mesh::ATTRIBUTE_UV_0, me.uv);
         m.insert_indices(Indices::U32(me.idx));
-        Some(m)
+        if !lite() {
+            return Some(m);
+        }
+        // Phones: normals, colours and texture coordinates packed, as props.rs does (48 bytes a
+        // vertex down to 28, in the wasm heap, the upload and on the GPU). UVs become 16-bit
+        // over each tile's own range: about 2 cm on 3 m gravel, finer elsewhere.
+        let packing = MeshCompressionArgs {
+            compress_indices: false,
+            quantize_attributes: vec![(Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Unorm16)].into(),
+            compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL | MeshAttributeCompressionFlags::COMPRESS_UV0,
+        };
+        Some(m.compressed_mesh(&packing).unwrap_or_else(|(m, errors)| {
+            warn_once!("world: mesh not packed: {errors:?}");
+            m
+        }))
     }
 }
 
@@ -322,12 +343,31 @@ impl Layer {
 #[derive(Default)]
 struct Tiles {
     map: HashMap<((i32, i32), Layer), Builder>,
+    /// Phones: tile meshes finished early (see `flush`).
+    done: Vec<(Layer, Mesh)>,
+}
+
+/// Everything a house, hall or shed is drawn into.
+const BUILDING_LAYERS: [Layer; 9] = [Layer::Wall, Layer::Facade, Layer::Brick, Layer::Boards, Layer::Trim, Layer::Glass, Layer::Window, Layer::Roof, Layer::RoofOld];
+
+fn tile_of(p: Vec2) -> (i32, i32) {
+    ((p.x / TILE).floor() as i32, (p.y / TILE).floor() as i32)
 }
 
 impl Tiles {
     fn at(&mut self, p: Vec2, l: Layer) -> &mut Builder {
-        let k = ((p.x / TILE).floor() as i32, (p.y / TILE).floor() as i32);
-        self.map.entry((k, l)).or_insert_with(|| Builder { scale: l.scale(), ..default() })
+        self.map.entry((tile_of(p), l)).or_insert_with(|| Builder { scale: l.scale(), ..default() })
+    }
+
+    /// Phones: turn these layers of one tile into (packed) meshes now and free their builders,
+    /// so only one tile's houses or trees are ever held as loose vertices. Anything drawn into
+    /// the tile and layer later starts a new builder and becomes a mesh of its own.
+    fn flush(&mut self, tile: (i32, i32), layers: &[Layer]) {
+        for &l in layers {
+            if let Some(m) = self.map.remove(&(tile, l)).and_then(Builder::mesh) {
+                self.done.push((l, m));
+            }
+        }
     }
 }
 
@@ -529,7 +569,7 @@ fn countryside(tiles: &mut Tiles, map: &Map, taken: &Taken) -> Vec<Planting> {
                 if hf(seed) < 0.6 && p.cmpge(map.min).all() && p.cmple(map.max).all() && free(p) && map.road_at(p).is_none() {
                     hedges.push(Planting { at: p, kind: if hf(seed ^ 3) < 0.55 { Plant::Bush } else { Plant::Round } });
                 }
-                s += 4.0 + 9.0 * hf(seed ^ 7);
+                s += (4.0 + 9.0 * hf(seed ^ 7)) * if lite() { 2.0 } else { 1.0 };
             }
         }
         y += width;
@@ -563,12 +603,15 @@ fn bale(tiles: &mut Tiles, p: Vec2, axis: Vec2) {
 /// roads to be seen.
 fn stalks(tiles: &mut Tiles, map: &Map, q: &[Vec2; 4], u: Vec2, colour: [f32; 4], height: f32, seed: u64) {
     let mid = (q[0] + q[2]) / 2.0;
-    let near = [q[0], q[1], q[2], q[3], mid].iter().any(|p| map.nearest_road(*p, 34.0).is_some() || near_track(map, *p));
+    // Phones: only the fields right beside a road, a fifth as dense (2.5M of the 26M vertices).
+    let reach = if lite() { 14.0 } else { 34.0 };
+    let near = [q[0], q[1], q[2], q[3], mid].iter().any(|p| map.nearest_road(*p, reach).is_some() || (!lite() && near_track(map, *p)));
     if !near {
         return;
     }
     let maize = height > 1.0;
     let (step_u, step_v) = if maize { (1.4, 1.8) } else { (1.8, 1.8) };
+    let (step_u, step_v) = if lite() { (step_u * 2.2, step_v * 2.2) } else { (step_u, step_v) };
     let across = q[3] - q[0];
     let along = q[1] - q[0];
     let (na, nv) = ((along.length() / step_u) as i32, (across.length() / step_v) as i32);
@@ -761,10 +804,12 @@ fn roadside(tiles: &mut Tiles, map: &Map, r: &Road) {
     let ditched = !r.dirt && matches!(r.kind, Secondary | Tertiary) || r.name == "Strada Mare";
     let half = r.width / 2.0;
     let (inner, outer) = if paved_street { (half + 1.15, half + 3.0) } else { (half + 0.5, half + 1.5) };
+    // Phones: one tuft in ten (they were 2.1M vertices).
+    let sparse = if lite() { 0.9 } else { 0.3 };
     along_line(&r.pts, 1.8, |p, d, seed| {
         for side in [-1.0f32, 1.0] {
             let s = seed ^ if side > 0.0 { 0x5555 } else { 0 };
-            if hf(s) < 0.3 {
+            if hf(s) < sparse {
                 continue;
             }
             let q = p + d.perp() * side * (inner + (outer - inner) * hf(s ^ 1)) + d * (hf(s ^ 2) - 0.5);
@@ -788,7 +833,9 @@ fn roadside(tiles: &mut Tiles, map: &Map, r: &Road) {
     if !ditched {
         return;
     }
-    along_line(&r.pts, 2.0, |p, d, seed| {
+    // Phones: the ditch in 4 m pieces instead of 2 m, and a third of the reeds.
+    let (step, piece, reeds) = if lite() { (4.0, 2.06, 0.13) } else { (2.0, 1.06, 0.38) };
+    along_line(&r.pts, step, |p, d, seed| {
         for side in [-1.0f32, 1.0] {
             let off = d.perp() * side * (half + 2.35);
             let m = p + off;
@@ -797,7 +844,7 @@ fn roadside(tiles: &mut Tiles, map: &Map, r: &Road) {
             }
             let quad = |a: f32, b: f32| {
                 let (oa, ob) = (d.perp() * side * (half + a), d.perp() * side * (half + b));
-                [p - d * 1.06 + oa, p + d * 1.06 + oa, p + d * 1.06 + ob, p - d * 1.06 + ob]
+                [p - d * piece + oa, p + d * piece + oa, p + d * piece + ob, p - d * piece + ob]
             };
             // Banks, then the damp bottom, painted just under the shoulder.
             let g = tiles.at(m, Layer::Ground);
@@ -810,7 +857,7 @@ fn roadside(tiles: &mut Tiles, map: &Map, r: &Road) {
             let b = tiles.at(m, Layer::Tuft);
             for k in 0..3 {
                 let s = seed ^ (k * 131 + if side > 0.0 { 7 } else { 0 });
-                if hf(s) < 0.38 {
+                if hf(s) < reeds {
                     let q = p + d * (hf(s ^ 1) * 2.0 - 1.0) + d.perp() * side * (half + 2.0 + 0.8 * hf(s ^ 2));
                     clump(b, q, 0.22 + 0.26 * hf(s ^ 3), 0.32, if hf(s ^ 4) < 0.5 { srgb(120, 134, 62) } else { srgb(176, 158, 100) }, s);
                 }
@@ -880,6 +927,8 @@ fn yard(tiles: &mut Tiles, map: &Map, bl: &Building, seed: u64) {
     let b = tiles.at(mid, Layer::Tuft);
     let mut y = -size.y + 0.5;
     let mut row = 0u64;
+    // Phones: every other row, plants twice as far apart.
+    let (row_step, plant_step) = if lite() { (1.9, 1.5) } else { (0.95, 0.75) };
     while y < size.y - 0.3 {
         row += 1;
         if hf(seed ^ row << 4) < 0.7 {
@@ -888,10 +937,10 @@ fn yard(tiles: &mut Tiles, map: &Map, bl: &Building, seed: u64) {
             let mut x = -size.x + 0.35;
             while x < size.x - 0.2 {
                 clump(b, mid + u * x + v * y, tall, 0.4, green, seed ^ (row << 20) ^ x.to_bits() as u64);
-                x += 0.75;
+                x += plant_step;
             }
         }
-        y += 0.95;
+        y += row_step;
     }
 }
 
@@ -913,7 +962,9 @@ fn graves(tiles: &mut Tiles, map: &Map) {
                 }
                 let stone = [srgb(176, 174, 168), srgb(120, 118, 116), srgb(214, 210, 200), srgb(70, 68, 70)][(hash(n) % 4) as usize];
                 let b = tiles.at(p, Layer::Wall);
-                obox(b, p + u * 0.1, u, Vec2::new(0.45, 0.9), (0.0, 0.22), shade(stone, 0.85));
+                if !lite() {
+                    obox(b, p + u * 0.1, u, Vec2::new(0.45, 0.9), (0.0, 0.22), shade(stone, 0.85));
+                }
                 if hf(n ^ 5) < 0.45 {
                     obox(b, p - u * 0.4, u, Vec2::new(0.06, 0.06), (0.0, 1.3), stone);
                     obox(b, p - u * 0.4, u, Vec2::new(0.05, 0.32), (0.85, 0.97), stone);
@@ -993,7 +1044,12 @@ fn foliage(b: &mut Builder, mesh: &(Vec<Vec3>, Vec<[usize; 3]>), c: Vec3, radius
         b.idx.extend_from_slice(&[base + f[0] as u32, base + f[1] as u32, base + f[2] as u32]);
     }
     // Sprigs of leaves poking out all over break up the outline.
-    let sprigs: usize = if mesh.0.len() > 12 { 24 } else { 10 };
+    // Phones: a few sprigs (they were two thirds of a tree's vertices).
+    let sprigs: usize = match (mesh.0.len() > 12, lite()) {
+        (_, true) => 4,
+        (true, false) => 24,
+        (false, false) => 10,
+    };
     let size = radius.x.max(radius.z) * if mesh.0.len() > 12 { 0.19 } else { 0.27 };
     for i in 0..sprigs {
         let k = seed ^ (i as u64 * 7919 + 3);
@@ -1012,7 +1068,7 @@ fn foliage(b: &mut Builder, mesh: &(Vec<Vec3>, Vec<[usize; 3]>), c: Vec3, radius
 }
 
 fn trunk(b: &mut Builder, p: Vec2, r: f32, h: f32, col: [f32; 4]) {
-    let sides = 6;
+    let sides = if lite() { 4 } else { 6 };
     for i in 0..sides {
         let a0 = i as f32 / sides as f32 * std::f32::consts::TAU;
         let a1 = (i + 1) as f32 / sides as f32 * std::f32::consts::TAU;
@@ -1042,7 +1098,7 @@ fn plant(tiles: &mut Tiles, balls: &Balls, t: &Planting, seed: u64) {
             let crown = v3(p, th + 2.2 * s);
             foliage(b, &balls.fine, crown, Vec3::new(2.3, 2.0, 2.3) * s, leaf, seed);
             let first = dice.range(0.0, 6.3);
-            for k in 0..3 {
+            for k in 0..if lite() { 2 } else { 3 } {
                 let a = Vec2::from_angle(first + k as f32 * 2.1 + dice.range(-0.4, 0.4)) * dice.range(1.2, 2.0) * s;
                 let at = crown + Vec3::new(a.x, dice.range(-0.7, 1.1) * s, a.y);
                 foliage(b, &balls.fine, at, Vec3::splat(dice.range(1.2, 1.7) * s), shade(leaf, dice.range(0.9, 1.14)), seed ^ (k + 5));
@@ -1063,7 +1119,7 @@ fn plant(tiles: &mut Tiles, balls: &Balls, t: &Planting, seed: u64) {
             let b = tiles.at(p, Layer::Tree);
             for tier in 0..4 {
                 let (y, r) = ((1.0 + tier as f32 * 1.35) * s, (2.1 - tier as f32 * 0.42) * s);
-                let sides = 9;
+                let sides = if lite() { 6 } else { 9 };
                 let apex = v3(p, y + 2.1 * s);
                 for i in 0..sides {
                     let ring = |k: i32| {
@@ -1077,6 +1133,9 @@ fn plant(tiles: &mut Tiles, balls: &Balls, t: &Planting, seed: u64) {
                     let uv = |q: Vec3| [(q.x + q.z) / 1.4, q.y / 1.4];
                     let k = [b.v(q0, n, shade(leaf, 0.82), uv(q0)), b.v(q1, n, shade(leaf, 0.82), uv(q1)), b.v(apex, n, shade(leaf, 1.25), uv(apex))];
                     b.idx.extend_from_slice(&[k[0], k[2], k[1]]);
+                    if lite() {
+                        continue;
+                    }
                     for (a, c) in [(q0, q0.lerp(q1, 0.5)), (q0.lerp(q1, 0.5), q1)] {
                         let mid = (a + c) / 2.0;
                         let out = Vec3::new(mid.x - p.x, 0.0, mid.z - p.y);
@@ -1193,7 +1252,8 @@ fn planted_trees(map: &Map) -> Vec<Planting> {
         }
         let c = (b.min + b.max) / 2.0;
         let reach = (b.max - b.min).max_element() / 2.0;
-        for k in 0..4u64 {
+        // Phones: half the garden trees (props.rs plants yards and front gardens too).
+        for k in 0..if lite() { 2u64 } else { 4 } {
             let s = hash(b.id << 8 | k);
             if hf(s) > 0.36 {
                 continue;
@@ -1476,7 +1536,7 @@ fn rect_roof(tiles: &mut Tiles, frame: Frame, h: f32, s: &RoofStyle) -> RoofShap
     }
     let cap = shade(s.tiles, 0.72);
     beam(roof, r0 + Vec3::Y * 0.03, r1 + Vec3::Y * 0.03, 0.09, cap);
-    if !s.gable {
+    if !s.gable && !lite() {
         for (end, i) in [(r0, 0), (r0, 3), (r1, 1), (r1, 2)] {
             beam(roof, c[i] + Vec3::Y * 0.03, end + Vec3::Y * 0.03, 0.07, cap);
         }
@@ -1513,10 +1573,14 @@ fn rect_roof(tiles: &mut Tiles, frame: Frame, h: f32, s: &RoofStyle) -> RoofShap
         if sloped {
             continue;
         }
-        trim.quad(c[i] - Vec3::Y * 0.02, c[j] - Vec3::Y * 0.02, at(w[j].0, w[j].1, e - 0.02), at(w[i].0, w[i].1, e - 0.02), -Vec3::Y, shade(s.trim, 0.8), [[0.0; 2]; 4]);
         let outward = (c[i] + c[j]) / 2.0 - v3(mid, e);
         let n = Vec3::new(outward.x, 0.0, outward.z).normalize_or(Vec3::X);
         trim.quad(c[i] - Vec3::Y * 0.16, c[j] - Vec3::Y * 0.16, c[j] + Vec3::Y * 0.01, c[i] + Vec3::Y * 0.01, n, s.trim, [[0.0; 2]; 4]);
+        // Phones: the fascia only.
+        if lite() {
+            continue;
+        }
+        trim.quad(c[i] - Vec3::Y * 0.02, c[j] - Vec3::Y * 0.02, at(w[j].0, w[j].1, e - 0.02), at(w[i].0, w[i].1, e - 0.02), -Vec3::Y, shade(s.trim, 0.8), [[0.0; 2]; 4]);
         // The gutter, a grey lip below the fascia.
         trim.quad(c[i] - Vec3::Y * 0.17 + n * 0.07, c[j] - Vec3::Y * 0.17 + n * 0.07, c[j] - Vec3::Y * 0.07 + n * 0.07, c[i] - Vec3::Y * 0.07 + n * 0.07, n, srgb(96, 98, 102), [[0.0; 2]; 4]);
     }
@@ -1615,7 +1679,9 @@ fn rim_roof(tiles: &mut Tiles, ring: &[Vec2], h: f32, s: &RoofStyle) -> bool {
     for i in 0..n {
         let j = (i + 1) % n;
         roof_face(roof, [v3(outer[i], h - 0.05), v3(outer[j], h - 0.05), v3(inner[j], top), v3(inner[i], top)], s.tiles);
-        beam(roof, v3(outer[i], h - 0.02), v3(inner[i], top + 0.03), 0.07, shade(s.tiles, 0.72));
+        if !lite() {
+            beam(roof, v3(outer[i], h - 0.02), v3(inner[i], top + 0.03), 0.07, shade(s.tiles, 0.72));
+        }
         beam(roof, v3(inner[i], top + 0.03), v3(inner[j], top + 0.03), 0.08, shade(s.tiles, 0.72));
     }
     roof.flat_uv(&inner, top, shade(s.tiles, 0.93), |p| [p.x / ROOF_U, p.y / ROOF_V]);
@@ -1623,7 +1689,9 @@ fn rim_roof(tiles: &mut Tiles, ring: &[Vec2], h: f32, s: &RoofStyle) -> bool {
     let turn = signed_area(ring).signum();
     for i in 0..n {
         let j = (i + 1) % n;
-        trim.quad(v3(outer[i], h - 0.07), v3(outer[j], h - 0.07), v3(ring[j], h - 0.07), v3(ring[i], h - 0.07), -Vec3::Y, shade(s.trim, 0.8), [[0.0; 2]; 4]);
+        if !lite() {
+            trim.quad(v3(outer[i], h - 0.07), v3(outer[j], h - 0.07), v3(ring[j], h - 0.07), v3(ring[i], h - 0.07), -Vec3::Y, shade(s.trim, 0.8), [[0.0; 2]; 4]);
+        }
         let nrm = v3(-(outer[j] - outer[i]).normalize_or_zero().perp() * turn, 0.0);
         trim.quad(v3(outer[i], h - 0.21), v3(outer[j], h - 0.21), v3(outer[j], h - 0.04), v3(outer[i], h - 0.04), nrm, s.trim, [[0.0; 2]; 4]);
     }
@@ -1677,14 +1745,19 @@ fn raise_walls(tiles: &mut Tiles, c: Vec2, walls: &[Wall], y: (f32, f32), col: [
         let col = shade(col, k);
         let dirt = |f: f32| [col[0] * f, col[1] * f * 0.97, col[2] * f * 0.9, col[3]];
         let mut rows = vec![(y.0, if y.0 < 0.01 { dirt(0.8) } else { col })];
-        if y.0 < 0.01 && y.1 > 1.4 {
-            rows.push((0.7, col));
-        }
-        if eave && y.1 - y.0 > 1.4 {
-            rows.push((y.1 - 0.75, col));
-            rows.push((y.1, shade(col, 0.72)));
+        if lite() {
+            // Phones: one quad a wall, grimy at the foot.
+            rows.push((y.1, if eave { shade(col, 0.9) } else { col }));
         } else {
-            rows.push((y.1, col));
+            if y.0 < 0.01 && y.1 > 1.4 {
+                rows.push((0.7, col));
+            }
+            if eave && y.1 - y.0 > 1.4 {
+                rows.push((y.1 - 0.75, col));
+                rows.push((y.1, shade(col, 0.72)));
+            } else {
+                rows.push((y.1, col));
+            }
         }
         let n = v3(w.out, 0.0);
         let uv = |t: f32, h: f32| [(u0 + t) / PLASTER_M, -h / PLASTER_M];
@@ -1744,7 +1817,7 @@ fn window(tiles: &mut Tiles, c: Vec2, w: &Wall, t: f32, y: f32, size: Vec2, j: &
     let tone = 0.9 + 0.1 * dice.f();
     let span = (t - hw - side, t + hw + side);
     atlas_quad(tiles.at(c, Layer::Window), w, span, (y - below, top + above), 0.012, row, col, [tone, tone, tone, 1.0]);
-    if !french {
+    if !french && !lite() {
         w.ledge(tiles.at(c, Layer::Trim), (span.0 - 0.05, span.1 + 0.05), (y - below - 0.07, y - below), 0.14, if j.old { srgb(214, 208, 196) } else { srgb(178, 174, 166) });
     }
     if j.shutters == Shutters::Hinged && !french {
@@ -1787,16 +1860,20 @@ fn door(tiles: &mut Tiles, c: Vec2, w: &Wall, t: f32, frame: [f32; 4], leaf: [f3
     let trim = tiles.at(c, Layer::Trim);
     w.panel(trim, (t - 0.64, t + 0.64), (0.3, 2.62), 0.05, frame);
     w.panel(trim, (t - 0.52, t + 0.52), (0.3, 2.5), 0.065, leaf);
-    for y in [(0.45, 1.15), (1.3, 1.62)] {
+    for y in [(0.45, 1.15), (1.3, 1.62)].into_iter().filter(|_| !lite()) {
         w.panel(trim, (t - 0.38, t + 0.38), y, 0.072, shade(leaf, 0.82));
     }
-    w.panel(trim, (t + 0.32, t + 0.40), (1.28, 1.34), 0.095, srgb(205, 200, 180));
+    if !lite() {
+        w.panel(trim, (t + 0.32, t + 0.40), (1.28, 1.34), 0.095, srgb(205, 200, 180));
+    }
     if dice.chance(0.6) {
         w.panel(tiles.at(c, Layer::Glass), (t - 0.3, t + 0.3), (1.75, 2.32), 0.075, srgb(110, 130, 148));
     }
     let wall = tiles.at(c, Layer::Wall);
     w.slab(wall, (t - 0.9, t + 0.9), (0.0, 0.3), (0.0, 0.55), srgb(164, 158, 148));
-    w.slab(wall, (t - 0.9, t + 0.9), (0.0, 0.15), (0.55, 0.9), srgb(152, 146, 138));
+    if !lite() {
+        w.slab(wall, (t - 0.9, t + 0.9), (0.0, 0.15), (0.55, 0.9), srgb(152, 146, 138));
+    }
 }
 
 /// Is there room outside this wall for something `depth` metres deep: no road, no neighbour?
@@ -1867,6 +1944,10 @@ fn chimney(tiles: &mut Tiles, r: &RoofShape, x: f32, z: f32, brick: bool) {
     let top = (foot.y + 0.9).max(r.top + 0.35);
     let (layer, col) = if brick { (Layer::Brick, srgb(176, 106, 82)) } else { (Layer::Wall, srgb(206, 200, 188)) };
     obox(tiles.at(p, layer), p, r.frame.u, Vec2::new(0.28, 0.23), (foot.y - 0.35, top), col);
+    // Phones: no capping slab or pots (64 vertices a chimney).
+    if lite() {
+        return;
+    }
     let wall = tiles.at(p, Layer::Wall);
     obox(wall, p, r.frame.u, Vec2::new(0.37, 0.32), (top, top + 0.09), srgb(120, 114, 106));
     for s in [-0.12, 0.12] {
@@ -2025,6 +2106,9 @@ fn house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &m
         let trim = tiles.at(c, Layer::Wall);
         // Proud of the render with a lit top, so its edge throws a line.
         w.panel(trim, (-0.06, w.len + 0.06), (0.0, 0.42), 0.06, plinth);
+        if lite() {
+            continue;
+        }
         trim.quad(w.at(-0.06, 0.42, 0.0), w.at(w.len + 0.06, 0.42, 0.0), w.at(w.len + 0.06, 0.42, 0.06), w.at(-0.06, 0.42, 0.06), Vec3::Y, shade(plinth, 1.15), [[0.0; 2]; 4]);
         if banded {
             w.slab(trim, (-0.04, w.len + 0.04), (storey + 0.06, storey + 0.2), (0.0, 0.07), shade(white, 0.95));
@@ -2070,7 +2154,7 @@ fn house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &m
         let paint = [srgb(214, 212, 206), srgb(84, 88, 94), srgb(140, 96, 60)][(dice.seed >> 33) as usize % 3];
         w.panel(trim, (t - 1.35, t + 1.35), (0.0, 2.35), 0.03, shade(paint, 0.62));
         w.panel(trim, (t - 1.25, t + 1.25), (0.02, 2.25), 0.045, paint);
-        let mut y = 0.5;
+        let mut y = if lite() { 9.0 } else { 0.5 };
         while y < 2.2 {
             w.panel(trim, (t - 1.25, t + 1.25), (y, y + 0.025), 0.05, shade(paint, 0.75));
             y += 0.45;
@@ -2133,7 +2217,7 @@ fn house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &m
         balcony(tiles, c, &walls[i], span, storey + 0.12, solid, rail);
     }
     // Downpipes at two corners.
-    for w in walls.iter().step_by(2).take(2) {
+    for w in walls.iter().step_by(2).take(if lite() { 0 } else { 2 }) {
         w.panel(tiles.at(c, Layer::Trim), (0.1, 0.19), (0.2, h - 0.05), 0.09, srgb(104, 106, 110));
     }
 
@@ -2259,6 +2343,9 @@ fn old_house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, kind:
         };
         for (a, b) in spans {
             w.panel(trim, (a, b), (0.0, plinth_h), 0.06, plinth);
+            if lite() {
+                continue;
+            }
             trim.quad(w.at(a, plinth_h, 0.0), w.at(b, plinth_h, 0.0), w.at(b, plinth_h, 0.06), w.at(a, plinth_h, 0.06), Vec3::Y, shade(plinth, 1.15), [[0.0; 2]; 4]);
         }
         let gable_end = w.out.dot(f.u).abs() > 0.9;
@@ -2889,6 +2976,51 @@ fn leaf_texture() -> Image {
     })
 }
 
+/// Phones: meshes handed to the GPU a few at a time. Added all in one frame, every mesh's
+/// vertex data sat in the wasm heap twice over (the mesh, and wgpu's upload copy until the
+/// frame was submitted): ~110 MB more heap for the world, which never shrinks again.
+#[derive(Resource, Default)]
+pub struct MeshFeed(Vec<(AssetId<Mesh>, Mesh)>);
+
+/// Upload at most this many bytes of mesh data a frame (one mesh always goes, however big).
+const FEED_BYTES: usize = 12 << 20;
+
+impl MeshFeed {
+    /// A handle for `mesh`: on phones the mesh arrives in a later frame, elsewhere now.
+    pub fn add(&mut self, meshes: &mut Assets<Mesh>, mesh: Mesh) -> Handle<Mesh> {
+        if !lite() {
+            return meshes.add(mesh);
+        }
+        let h = meshes.reserve_handle();
+        self.0.push((h.id(), mesh));
+        h
+    }
+
+    /// Hands the queued meshes to `feed_meshes`, which is added to Update once, when needed.
+    pub fn start(self, commands: &mut Commands) {
+        if self.0.is_empty() {
+            return;
+        }
+        commands.queue(move |world: &mut World| {
+            let first = !world.contains_resource::<MeshFeed>();
+            world.get_resource_or_init::<MeshFeed>().0.extend(self.0);
+            if first {
+                // Registered here, not in main.rs, so it exists only on phones.
+                world.resource_mut::<Schedules>().add_systems(Update, feed_meshes);
+            }
+        });
+    }
+}
+
+fn feed_meshes(mut feed: ResMut<MeshFeed>, mut meshes: ResMut<Assets<Mesh>>) {
+    let mut bytes = 0;
+    while bytes < FEED_BYTES {
+        let Some((id, mesh)) = feed.0.pop() else { break };
+        bytes += mesh.get_vertex_buffer_size() + mesh.get_index_buffer_bytes().map_or(0, <[u8]>::len);
+        let _ = meshes.insert(id, mesh);
+    }
+}
+
 /// Where the planted trees stand and how thick their trunks are (half width, m).
 #[derive(Resource)]
 pub struct TreeTrunks(pub Vec<(Vec2, f32)>);
@@ -2939,7 +3071,7 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
             continue;
         }
         let b = tiles.at(c, Layer::Tuft);
-        along_line(pts, 1.7, |p, d, s| {
+        along_line(pts, if lite() { 5.0 } else { 1.7 }, |p, d, s| {
             for side in [-1.0f32, 1.0] {
                 let s = s ^ if side > 0.0 { 0x3333 } else { 0 };
                 if hf(s) < 0.4 {
@@ -2976,22 +3108,38 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
     }
 
     lap("roads", tiles.map.values().map(|b| b.pos.len()).sum::<usize>());
-    let mut doors = Vec::new();
-    for bl in &map.buildings {
+    // Phones go tile by tile, packing each tile's houses as soon as it is done (the loose
+    // vertices of all houses at once were most of the 490 MB peak). Doors keep map order.
+    let mut order: Vec<usize> = (0..map.buildings.len()).collect();
+    if lite() {
+        order.sort_by_key(|&i| tile_of(centroid(&map.buildings[i].ring)));
+    }
+    let mut doors: Vec<(usize, Doorway)> = Vec::new();
+    for (n, &i) in order.iter().enumerate() {
+        let bl = &map.buildings[i];
         // The home plot's houses are built in home.rs.
-        if in_home_zone(centroid(&bl.ring)) {
-            continue;
+        if !in_home_zone(centroid(&bl.ring)) {
+            let seed = hash(bl.id ^ 0xB1D);
+            if !in_detail_zone((bl.min + bl.max) * 0.5) {
+                city_building(&mut tiles, bl, seed);
+            } else {
+                let mut mine = Vec::new();
+                building(&mut tiles, map, bl, seed, &mut mine);
+                doors.extend(mine.into_iter().map(|d| (i, d)));
+                if use_of(bl, footprint_of(bl)) == Use::House {
+                    yard(&mut tiles, map, bl, hash(seed ^ 0x9A6D));
+                }
+            }
         }
-        let seed = hash(bl.id ^ 0xB1D);
-        if !in_detail_zone((bl.min + bl.max) * 0.5) {
-            city_building(&mut tiles, bl, seed);
-            continue;
-        }
-        building(&mut tiles, map, bl, seed, &mut doors);
-        if use_of(bl, footprint_of(bl)) == Use::House {
-            yard(&mut tiles, map, bl, hash(seed ^ 0x9A6D));
+        if lite() {
+            let tile = tile_of(centroid(&bl.ring));
+            if order.get(n + 1).is_none_or(|&j| tile_of(centroid(&map.buildings[j].ring)) != tile) {
+                tiles.flush(tile, &BUILDING_LAYERS);
+            }
         }
     }
+    doors.sort_by_key(|d| d.0);
+    let doors: Vec<Doorway> = doors.into_iter().map(|d| d.1).collect();
     // For test scripts: how many old village houses, and where a few stand (with the way to
     // their street).
     let old: Vec<(Vec2, Vec2)> = map
@@ -3008,16 +3156,25 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
     }
     lap("buildings+drives", tiles.map.values().map(|b| b.pos.len()).sum::<usize>());
     graves(&mut tiles, map);
-    let balls = Balls { coarse: ball(false), fine: ball(true) };
+    // Phones: every crown from the plain 12-point ball (the split one has 42).
+    let balls = Balls { coarse: ball(false), fine: ball(!lite()) };
     lap("graves", tiles.map.values().map(|b| b.pos.len()).sum::<usize>());
     let mut trees = planted_trees(map);
     info!("world build: {} planted trees, {} hedge plants", trees.len(), hedges.len());
     trees.extend(hedges);
-    for (i, t) in trees.iter().enumerate() {
-        if in_home_zone(t.at) {
-            continue;
+    // Phones: tile by tile, as the houses.
+    let mut order: Vec<usize> = (0..trees.len()).collect();
+    if lite() {
+        order.sort_by_key(|&i| tile_of(trees[i].at));
+    }
+    for (n, &i) in order.iter().enumerate() {
+        let t = &trees[i];
+        if !in_home_zone(t.at) {
+            plant(&mut tiles, &balls, t, hash(i as u64 ^ 0x7EE));
         }
-        plant(&mut tiles, &balls, t, hash(i as u64 ^ 0x7EE));
+        if lite() && order.get(n + 1).is_none_or(|&j| tile_of(trees[j].at) != tile_of(t.at)) {
+            tiles.flush(tile_of(t.at), &[Layer::Tree, Layer::Wood]);
+        }
     }
     // Trunks are solid; props::build adds them to the map (obstacles must come after the
     // buildings are drawn). Bushes and the far, one-mass trees stay soft.
@@ -3068,12 +3225,15 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
     if let Some(m) = base.mesh() {
         commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(ground_mat), NotShadowCaster));
     }
-    let count = tiles.map.len();
+    let finished = tiles.done.into_iter().chain(tiles.map.into_iter().filter_map(|((_, layer), b)| b.mesh().map(|m| (layer, m))));
+    let (mut count, mut vertices) = (0, 0);
     let mut stats: std::collections::BTreeMap<String, (usize, usize)> = default();
-    for ((_, layer), b) in tiles.map {
-        let tris = b.idx.len() / 3;
-        let Some(mesh) = b.mesh() else { continue };
-        let mut e = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(materials[&layer].clone())));
+    let mut feed = MeshFeed::default();
+    for (layer, mesh) in finished {
+        count += 1;
+        vertices += mesh.count_vertices();
+        let tris = mesh.indices().map_or(0, |i| i.len() / 3);
+        let mut e = commands.spawn((Mesh3d(feed.add(&mut meshes, mesh)), MeshMaterial3d(materials[&layer].clone())));
         if !layer.casts_shadow() {
             e.insert(NotShadowCaster);
         }
@@ -3089,7 +3249,8 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
         t.0 += 1;
         t.1 += tris;
     }
+    feed.start(&mut commands);
     info!("world: heap {} MB after meshes", heap_mb());
-    info!("world: {count} tile meshes, (draws, triangles) per layer {stats:?}");
+    info!("world: {count} tile meshes, {:.2}M vertices, (draws, triangles) per layer {stats:?}", vertices as f64 / 1e6);
     commands.insert_resource(WorldInfo { tiles: count, trees: trees.len() });
 }
