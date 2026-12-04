@@ -7,7 +7,25 @@ edition = "2024"
 # webgl2: without it the wasm build compiles the storage-buffer render path and the pbr pipeline
 # fails to build in the browser (binding 14 mismatch), quitting the renderer. The feature is
 # internally gated to wasm, so it is a no-op for the native build.
-bevy = { version = "0.20", features = ["wav", "webgl2"] }
+# default-features off, only what the game uses: iPhone Safari killed the tab near 97% load (out of
+# memory) with the 62.6 MB wasm. Dropped from the defaults: gilrs/gamepad, sprite/mesh picking,
+# animation (gltf_animation, morph), bevy_scene (bsn), gizmos, anti_alias + smaa_luts, ui_widgets,
+# input_focus, bevy_state, clipboard, sysinfo, custom_cursor, multi_threaded (no threads on wasm),
+# hdr + vorbis, x11/wayland. Keep reflect_auto_register: the GLB world asset spawner panics on
+# unregistered component types without it (and it costs ~0 MB once deps are opt-level "z").
+bevy = { version = "0.20", default-features = false, features = [
+    # app core + browser platform
+    "std", "async_executor", "bevy_asset", "bevy_log", "reflect_auto_register", "bevy_winit", "web", "webgl2", "keyboard", "mouse", "touch", "default_font",
+    # 3D rendering: pbr, lights, bloom (bevy_post_process), tonemapping LUTs (TonyMcMapface needs ktx2 + zstd)
+    "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_light", "bevy_camera", "bevy_mesh", "bevy_mikktspace", "bevy_image", "bevy_shader", "bevy_material", "bevy_color",
+    "bevy_window", "bevy_post_process", "tonemapping_luts", "ktx2", "zstd_rust", "png",
+    # car model (local GLB) is spawned as a world asset
+    "bevy_gltf", "bevy_world_serialization",
+    # HUD, garage and settings panels: UI + text, buttons get Interaction from touch via ui picking
+    "bevy_ui", "bevy_ui_render", "bevy_text", "bevy_picking", "ui_picking",
+    # engine and fx sounds are wav
+    "bevy_audio", "wav",
+] }
 earcutr = "0.5"
 
 # Web only: tells the page's loading screen when the game is ready (already in the tree via bevy).
@@ -20,17 +38,36 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# Release = what ships. Measured 2026-12-04 (trunk build --release, wasm-opt -Oz via index.html):
+#   before: opt 3, codegen-units 4, no LTO, wasm-opt -O2                       62.6 MB (gzip 20.2)
+#   fat LTO + codegen-units 1 + panic abort                                   61.2 MB at -O2, 52.5 at -Oz
+#   + dependencies at opt-level "s"                                           45.8 at -O2, 41.0 at -Oz
+#   + trimmed bevy features                                                   41.9 at -O2, 37.7 at -Oz
+#   + dependencies at opt-level "z" (our crate stays at 3: car physics, culling) 35.8 at -O2, 33.4 at -Oz (gzip 13.8)
+# fps unchanged (phone emu 120, desktop A/B within noise). panic = "abort": nothing catches
+# unwinds (wasm32-unknown-unknown aborts on panic anyway). strip = "debuginfo", not true: a full
+# strip drops the target_features section and wasm-opt then rejects the bulk-memory ops; wasm-opt
+# already drops the name section by itself.
 [profile.release]
 opt-level = 3
-codegen-units = 4
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+strip = "debuginfo"
+
+[profile.release.package."*"]
+opt-level = "z"
 
 # Fast edit-build loop for the web build: `trunk serve --cargo-profile web-dev` (no --release, so
 # trunk also skips wasm-opt). Same opt-level as release so fps stays representative; incremental
-# + more codegen units make rebuilds of our crate much quicker. Ship with `trunk build --release`.
+# + more codegen units make rebuilds of our crate much quicker (no LTO; dependencies inherit the
+# release opt-level "z"). Ship with `trunk build --release`.
 [profile.web-dev]
 inherits = "release"
 incremental = true
 codegen-units = 16
+lto = false
+strip = false
 
 # cpal 0.17.3 with a deeper WebAudio queue (vendor/cpal/src/host/webaudio/mod.rs, "GTI Drive
 # patch"): the stock two-buffer queue underruns on any slow frame and the engine sound crackles.
