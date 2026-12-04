@@ -34,6 +34,11 @@
       if (AC) {
         class TrackedAudioContext extends AC {
           constructor(...args) { super(...args); audioCtxs.push(this); }
+          // iOS WebKit refuses to start audio outside a touchend or click ("Failed to start the
+          // audio device"), and the engine's own resume (cpal's Stream::play) drops the promise:
+          // an unhandled rejection. Swallow it here; the next touchend or click resumes for real.
+          resume() { return super.resume().catch((e) => console.warn('audio: not started yet, waiting for a tap:', e && e.message)); }
+          suspend() { return super.suspend().catch(() => {}); }
         }
         window.AudioContext = TrackedAudioContext;
         window.webkitAudioContext = TrackedAudioContext;
@@ -45,7 +50,7 @@
       window.addEventListener('focus', syncAudio);
       // Chrome blocks audio until a user gesture; resume every context on the first pointer or
       // key event so sound starts at once instead of a couple of seconds later.
-      const unlock = () => { for (const c of audioCtxs) c.resume(); };
+      const unlock = () => { for (const c of audioCtxs) if (c.state !== 'running' && c.state !== 'closed') c.resume(); };
       window.addEventListener('pointerdown', unlock);
       window.addEventListener('keydown', unlock);
       // iOS Safari only counts touchend and click as the gesture that may start audio.
@@ -69,13 +74,21 @@
       // (in a host whose console nobody can see, that is the only clue).
       window.gtiErrors = [];
       const seen = (m) => { window.gtiErrors.push(String(m).slice(0, 300)); };
+      // Not ours: errors from scripts the browser injects (Brave on iOS: __gCrWeb, a wallet's
+      // window.ethereum) and cross-origin "Script error." with no file. They showed as "Problem:
+      // Script error." on the loading screen of a game that was loading fine.
+      const foreign = (msg) => /__gCrWeb|ethereum/.test(String(msg));
+      const ours = (file) => !!file && (file.startsWith(location.origin) || file.startsWith('wasm:'));
       window.addEventListener('error', (e) => {
         if (e.target && e.target !== window && (e.target.src || e.target.href)) { seen(`could not load ${e.target.src || e.target.href}`); return; }
+        if (foreign(e.message) || !ours(e.filename)) { console.warn('ignored a foreign script error:', e.message, e.filename); return; }
         seen(e.message || e.error);
         if (/wasm|WebAssembly|gti-drive|unreachable|RuntimeError/i.test(`${e.message} ${e.filename}`)) crashed(e.message);
       }, true);
       window.addEventListener('unhandledrejection', (e) => {
-        const m = String(e.reason && (e.reason.message || e.reason)); seen(m);
+        const m = String(e.reason && (e.reason.message || e.reason));
+        if (foreign(m)) return;
+        seen(m);
         if (/wasm|WebAssembly|unreachable|RuntimeError|engine/i.test(m)) crashed(m);
       });
 
