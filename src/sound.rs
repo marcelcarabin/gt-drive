@@ -28,7 +28,7 @@ pub struct Params {
     crank: AtomicU32,
     /// 1 while the engine is running, 0 when off. Drives the engine fade; off means silence.
     running: AtomicU32,
-    /// The raw throttle key, for the blow-off valve (the eased throttle never snaps shut).
+    /// The raw throttle key (the eased throttle never snaps shut). Unused since the blow-off went.
     pedal: AtomicU32,
     /// Current gear, to hear upshifts.
     gear: AtomicU32,
@@ -164,7 +164,6 @@ pub struct Voice {
     // sample: two ~15 ms stages, so frame-rate steps never buzz in the pitch.
     rpm_in: f32,
     rpm: f32,
-    pedal: f32,
     gear: f32,
     cut: f32,
     surface: f32,
@@ -191,26 +190,26 @@ pub struct Voice {
     /// The DSG's upshift "fart": a burst of exhaust as the ignition cuts for the change.
     burp: f32,
     fart: Band,
-    /// Overrun crackle from the exhaust flames.
+    /// Overrun bang from the exhaust flames: a tonal thump plus a short tick, no noise (filtered
+    /// white noise here was the "ssh" heard with every pop). `pop` is the size of the last bang,
+    /// `pop_t` the seconds since it, `pop_f` its starting pitch; `pop_ph`/`snap_ph` run free so a
+    /// fresh bang never breaks the waveform, and `bang`/`snap` glide to their envelopes.
     pop: f32,
-    // Where the burp, pop and blow-off envelopes are heading: each swells to its peak in about
-    // 2 ms instead of jumping there, since a full-level step in one sample is a hard click.
+    pop_t: f32,
+    pop_f: f32,
+    pop_ph: f32,
+    snap_ph: f32,
+    bang: f32,
+    snap: f32,
+    // Where the burp envelope is heading: it swells to its peak in about 2 ms instead of
+    // jumping there, since a full-level step in one sample is a hard click.
     burp_peak: f32,
-    pop_peak: f32,
-    blow_peak: f32,
     // Per-block targets for the gains below, which glide towards them every sample: stepping a
     // gain every 32 samples is a 1.4 kHz zipper buzz, loudest at the limiter and on a slide.
     cut_t: f32,
     throttle_t: f32,
     slip_t: f32,
     volume_t: f32,
-    crackle: Band,
-    thud: Band,
-    // Turbo.
-    boost: f32,
-    blow: f32,
-    hiss: Band,
-    spool: Band,
 }
 
 /// How strongly each cylinder fires: never quite even, which is what makes an engine burble.
@@ -224,7 +223,6 @@ impl Voice {
             n: 0,
             rpm_in: IDLE,
             rpm: IDLE,
-            pedal: 0.0,
             gear: 1.0,
             cut: 0.0,
             surface: 1.0,
@@ -232,15 +230,17 @@ impl Voice {
             burp: 0.0,
             fart: Band::new(140.0, 3.0),
             pop: 0.0,
+            pop_t: 1.0,
+            pop_f: 150.0,
+            pop_ph: 0.0,
+            snap_ph: 0.0,
+            bang: 0.0,
+            snap: 0.0,
             burp_peak: 0.0,
-            pop_peak: 0.0,
-            blow_peak: 0.0,
             cut_t: 0.0,
             throttle_t: 0.0,
             slip_t: 0.0,
             volume_t: 0.0,
-            crackle: Band::new(1800.0, 0.9),
-            thud: Band::new(90.0, 1.0),
             throttle: 0.0,
             speed: 0.0,
             slip: 0.0,
@@ -257,10 +257,6 @@ impl Voice {
             muffle: Low::new(2600.0),
             dc: Low::new(25.0),
             smooth: Low::new(6500.0),
-            boost: 0.0,
-            blow: 0.0,
-            hiss: Band::new(3200.0, 1.2),
-            spool: Band::new(1800.0, 0.8),
         }
     }
 
@@ -279,12 +275,6 @@ impl Voice {
             // one-shot start sound covers the catch), never firing pulses at 300 rpm.
             let live = (Params::get(&p.running) > 0.5) as i32 as f32;
             self.warm += (live - self.warm) * if live > 0.5 { 0.003 } else { 0.03 };
-            // A snap lift of the key with boost up opens the (recirculating, soft) blow-off valve.
-            let pedal = Params::get(&p.pedal);
-            if self.pedal - pedal > 0.5 && self.boost > 0.45 && self.blow < 0.05 {
-                self.blow_peak = self.boost;
-            }
-            self.pedal = pedal;
             // ~37 ms glide (per sample, below): a key press swells instead of thumping.
             self.throttle_t = throttle;
             // An upshift under load: the DSG cuts the ignition and the exhaust burps.
@@ -298,19 +288,16 @@ impl Voice {
             let n = p.pop_n.load(Relaxed);
             if n != self.pop_n {
                 self.pop_n = n;
-                self.pop_peak = Params::get(&p.pop_size).clamp(0.0, 1.2);
+                self.pop = Params::get(&p.pop_size).clamp(0.0, 1.2);
+                self.pop_t = 0.0;
+                // Every bang a little different: no two pops from a real pipe sound alike.
+                self.pop_f = 135.0 + 35.0 * self.noise.next();
             }
             // Off throttle the exhaust goes dull; on load it opens up.
             self.muffle.tune(1300.0 + 1900.0 * self.throttle);
             self.speed += (Params::get(&p.speed) - self.speed) * k;
             self.slip_t = Params::get(&p.slip);
             self.volume_t = Params::get(&p.volume);
-            // Boost builds with load above about 1800 rpm, and falls away off throttle.
-            let target = (self.throttle * ((self.rpm - 1700.0) / 1800.0).clamp(0.0, 1.0)).clamp(0.0, 1.0);
-            // ~0.5 s of turbo lag on the way up.
-            let rate = if target > self.boost { 0.0015 } else { 0.03 };
-            self.spool.tune(1200.0 + 1800.0 * self.boost, 0.8);
-            self.boost += (target - self.boost) * rate;
         }
         self.n = self.n.wrapping_add(1);
         let white = self.noise.next();
@@ -321,12 +308,10 @@ impl Voice {
         self.slip += (self.slip_t - self.slip) * 0.0033;
         self.volume += (self.volume_t - self.volume) * 0.0033;
         // Swell each one-shot envelope to its peak, then let it decay as before.
-        for (env, peak) in [(&mut self.burp, &mut self.burp_peak), (&mut self.pop, &mut self.pop_peak), (&mut self.blow, &mut self.blow_peak)] {
-            if *peak > 0.0 {
-                *env += (*peak - *env) * 0.012;
-                if *env >= *peak * 0.97 {
-                    *peak = 0.0;
-                }
+        if self.burp_peak > 0.0 {
+            self.burp += (self.burp_peak - self.burp) * 0.012;
+            if self.burp >= self.burp_peak * 0.97 {
+                self.burp_peak = 0.0;
             }
         }
 
@@ -366,17 +351,25 @@ impl Voice {
         // Roll off the aliased highs for a cleaner, sharper tone.
         let engine = self.smooth.run(engine);
 
-        // ---- turbo: an airy whoosh rising with boost, and a short soft sigh when the throttle
-        // snaps shut (the stock GTI recirculates, so no big pssh).
-        let turbo = self.spool.run(white) * self.boost * 0.04;
-        let blow = self.hiss.run(white) * self.blow * 0.15;
-        self.blow *= 1.0 - 9.0 / RATE as f32;
+        // No turbo whoosh or blow-off sigh: both were filtered white noise, a hiss on every lift.
         // ---- DSG upshift burp and overrun crackle.
         let fart = self.fart.run(white) * self.burp * 1.6;
         self.burp *= 1.0 - 28.0 / RATE as f32;
-        // More thud and less fizz: a bang from the pipe, not a digital tick.
-        let crack = (self.crackle.run(white) * 0.5 + self.thud.run(white) * 2.1) * self.pop;
-        self.pop *= 1.0 - 60.0 / RATE as f32;
+        // A bang from the titanium pipe: a thump whose pitch drops from ~150 Hz to 60 Hz over
+        // ~25 ms, and a 2 ms metallic tick on top. Both are sines, so nothing hisses; the
+        // envelopes glide (~0.5 ms) so the onset and a bang on top of a bang never click.
+        let t = self.pop_t;
+        let crack = if t < 0.4 {
+            let f = 60.0 + (self.pop_f - 60.0) * (-t * 40.0).exp();
+            self.pop_ph = (self.pop_ph + f / RATE as f32).fract();
+            self.snap_ph = (self.snap_ph + 1150.0 / RATE as f32).fract();
+            self.bang += (self.pop * (-t * 28.0).exp() - self.bang) * 0.05;
+            self.snap += (self.pop * (-t * 450.0).exp() - self.snap) * 0.05;
+            self.pop_t += 1.0 / RATE as f32;
+            ((TAU * self.pop_ph).sin() * self.bang + (TAU * self.snap_ph).sin() * self.snap * 0.3) * 1.3
+        } else {
+            0.0
+        };
 
         // No road, wind or tyre noise (user, 2026-12-04: "keep just the sweet sound of a tuned
         // GTI"): their filtered white noise was the "ssh shsh" hiss under the engine.
@@ -386,7 +379,7 @@ impl Voice {
         let whir = ((self.starter * TAU).sin() + (self.starter * TAU * 2.0).sin() * 0.4) * 0.22;
         let starter = (whir + white * 0.02) * self.crank;
 
-        let mix = (engine * 0.7 + turbo + blow + fart + crack) * self.warm;
+        let mix = (engine * 0.7 + fart + crack) * self.warm;
         // Soft limit, so a crash of everything at once doesn't clip harshly. The engine fades in
         // with `warm`; the starter bypasses it so cranking is heard at once.
         ((mix * 1.3).tanh() + starter).clamp(-1.0, 1.0) * self.volume
