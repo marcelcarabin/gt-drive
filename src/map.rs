@@ -532,6 +532,11 @@ pub fn in_detail_zone(p: Vec2) -> bool {
     in_box(p, &DETAIL_ZONES, 0.0)
 }
 
+/// The phone world (touch::lite): Moșnița Veche and Moșnița Nouă with 800 m of fields round them.
+pub fn in_lite_zone(p: Vec2) -> bool {
+    in_box(p, &VILLAGES[..2], 800.0)
+}
+
 /// Is `p` in one of the villages or the farmland round it?
 pub fn in_country_zone(p: Vec2) -> bool {
     in_box(p, &VILLAGES, 300.0)

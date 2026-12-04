@@ -750,4 +750,4 @@ pub fn torque_at(rpm: f32) -> f32 {
 // The 3D model lives in model.rs, as a child module of this one.
 #[path = "model.rs"]
 mod model;
-pub use model::{layer_road_top, plugin, spawn, update_model};
+pub use model::{layer_road_top, plugin, spawn, update_model, url_param};

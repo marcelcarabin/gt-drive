@@ -2,9 +2,24 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#1b1f3b" />
     <title>GTI Drive — Moșnița Veche</title>
     <script>
+      // Phones and tablets: on-screen touch controls (touch) and the lighter phone world (lite:
+      // Moșnița only, no shadows). A device whose main pointer is a finger gets both; `?touch=` and
+      // `?lite=` (1 or 0) override, and win over window.gtiDefaults in the game (gti_param).
+      (() => {
+        const q = new URLSearchParams(location.search);
+        const finger = matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0;
+        const touch = q.has('touch') ? q.get('touch') === '1' : finger;
+        const lite = q.has('lite') ? q.get('lite') === '1' : finger;
+        window.gtiDefaults = Object.assign({}, window.gtiDefaults, { touch: touch ? '1' : '0', lite: lite ? '1' : '0' });
+        if (touch) document.documentElement.classList.add('touch');
+      })();
+
       // Note: do NOT override window.devicePixelRatio. winit 0.30 builds a
       // matchMedia("(resolution: <dpr>dppx)") and asserts it matches; a faked dpr of 1 on a
       // retina display (real 2dppx) fails that assert and panics at startup. The leaf geometry
@@ -33,6 +48,9 @@
       const unlock = () => { for (const c of audioCtxs) c.resume(); };
       window.addEventListener('pointerdown', unlock);
       window.addEventListener('keydown', unlock);
+      // iOS Safari only counts touchend and click as the gesture that may start audio.
+      window.addEventListener('touchend', unlock);
+      window.addEventListener('click', unlock);
 
       // A crash (wasm panic or a failed load) otherwise leaves a frozen picture or the loading
       // screen: say so and offer a reload. Ignores errors from other scripts and extensions.
@@ -111,7 +129,47 @@
     <link data-trunk rel="copy-dir" href="assets/local" data-target-path="assets/local" />
     <style>
       html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-      canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+      canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; outline: none; }
+      /* Touch screens: no page scrolling, zooming, text selection or long-press menus. */
+      html.touch, html.touch body { touch-action: none; overscroll-behavior: none; -webkit-user-select: none; user-select: none;
+        -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; position: fixed; inset: 0; }
+      html.touch canvas { touch-action: none; }
+
+      /* On-screen controls (touch devices only). Buttons sit over the canvas; touches on them never
+         reach the game, every other touch drags the camera or taps the map in the game itself. */
+      #touch { display: none; }
+      html.touch #touch { display: block; position: fixed; inset: 0; z-index: 5; pointer-events: none;
+        font: 600 13px/1 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #fff; letter-spacing: .04em; }
+      #touch .b { position: absolute; pointer-events: auto; touch-action: none; display: flex; align-items: center; justify-content: center;
+        box-sizing: border-box; border: 2px solid rgba(255, 255, 255, .55); background: rgba(16, 18, 30, .38); border-radius: 14px;
+        text-shadow: 0 1px 3px rgba(0, 0, 0, .7); backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); }
+      #touch .b.on { background: rgba(225, 37, 27, .55); border-color: #ff8a70; }
+      #touch .b svg { width: 46%; height: 46%; fill: #fff; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .6)); }
+      /* Steering pad: left thumb. Its left half steers left, right half right, harder the further out. */
+      #t-steer { left: calc(14px + env(safe-area-inset-left)); bottom: calc(14px + env(safe-area-inset-bottom)); width: min(42vw, 300px); height: min(30vh, 120px); border-radius: 60px !important; justify-content: space-between !important; padding: 0 18px; }
+      #t-steer svg { width: 38px !important; height: 38px !important; opacity: .85; }
+      #t-steer .knob { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px 0 0 -27px; border-radius: 50%;
+        background: rgba(255, 255, 255, .28); border: 2px solid rgba(255, 255, 255, .8); pointer-events: none; }
+      /* Pedals: right thumb. */
+      #t-gas { right: calc(14px + env(safe-area-inset-right)); bottom: calc(14px + env(safe-area-inset-bottom)); width: min(17vw, 104px); height: min(44vh, 170px); }
+      #t-brake { right: calc(26px + min(17vw, 104px) + env(safe-area-inset-right)); bottom: calc(14px + env(safe-area-inset-bottom)); width: min(15vw, 92px); height: min(28vh, 110px); }
+      #t-hb { right: calc(26px + min(17vw, 104px) + env(safe-area-inset-right)); bottom: calc(26px + min(28vh, 110px) + env(safe-area-inset-bottom)); width: min(15vw, 92px); height: min(14vh, 54px); font-size: 11px; }
+      /* Small buttons along the top middle, clear of the place name (left) and the minimap (right). */
+      #t-top { position: absolute; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); display: flex; gap: 8px; pointer-events: none; }
+      #t-top .b { position: static; width: 46px; height: 40px; font-size: 11px; }
+      #t-close { left: 50%; top: calc(10px + env(safe-area-inset-top)); transform: translateX(-50%); width: 120px; height: 42px; display: none !important; }
+      /* Which buttons a screen needs: driving shows all; the map, garage and settings only Close. */
+      #touch[data-mode=map] .drive, #touch[data-mode=garage] .drive, #touch[data-mode=settings] .drive { display: none !important; }
+      #touch[data-mode=map] #t-close, #touch[data-mode=garage] #t-close, #touch[data-mode=settings] #t-close { display: flex !important; }
+      #touch[data-mode=garage] #t-close { left: auto; right: calc(14px + env(safe-area-inset-right)); transform: none; }
+      /* Portrait phone: ask for landscape. */
+      #rotate { display: none; }
+      @media (orientation: portrait) {
+        html.touch #rotate { display: flex; position: fixed; inset: 0; z-index: 30; flex-direction: column; gap: 18px; align-items: center; justify-content: center;
+          background: #1b1f3b; color: #f3ece6; font: 600 18px system-ui, -apple-system, sans-serif; text-align: center; padding: 24px; }
+        #rotate svg { width: 84px; height: 84px; fill: none; stroke: #e1251b; stroke-width: 3; animation: tilt 1.8s ease-in-out infinite; }
+        @keyframes tilt { 0%, 30% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
+      }
       /* Loading screen. Every animation is a transform on an HTML layer, so the compositor keeps
          it moving while the wasm engine compiles and builds the world on the main thread. */
       #loading { position: fixed; inset: 0; overflow: hidden; background: #1b1f3b; z-index: 10;
@@ -149,6 +207,85 @@
     </style>
   </head>
   <body>
+    <div id="touch" data-mode="drive">
+      <div class="b drive" id="t-steer">
+        <svg viewBox="0 0 24 24"><path d="M15.5 4 7 12l8.5 8 1.9-1.9L10.8 12l6.6-6.1z"/></svg>
+        <div class="knob"></div>
+        <svg viewBox="0 0 24 24"><path d="M8.5 4 17 12l-8.5 8-1.9-1.9 6.6-6.1-6.6-6.1z"/></svg>
+      </div>
+      <div class="b drive" id="t-brake" data-hold="KeyS">BRAKE</div>
+      <div class="b drive" id="t-hb" data-hold="Space">H/BRAKE</div>
+      <div class="b drive" id="t-gas" data-hold="KeyW">GAS</div>
+      <div id="t-top" class="drive">
+        <div class="b" id="t-cam" data-tap="KeyC">CAM</div>
+        <div class="b" id="t-back" data-hold="KeyV">BACK</div>
+        <div class="b" id="t-map" data-tap="KeyM">MAP</div>
+        <div class="b" id="t-road" data-tap="KeyR">ROAD</div>
+        <div class="b" id="t-garage" data-tap="KeyK">CAR</div>
+        <div class="b" id="t-day" data-tap="KeyL">DAY</div>
+        <div class="b" id="t-full">FULL</div>
+      </div>
+      <div class="b" id="t-close" data-tap="Escape">CLOSE</div>
+    </div>
+    <div id="rotate">
+      <svg viewBox="0 0 64 64"><rect x="18" y="6" width="28" height="52" rx="5"/><circle cx="32" cy="51" r="2"/></svg>
+      Turn your phone sideways to drive
+    </div>
+    <script>
+      // Touch controls -> window.gtiTouch, which the game reads every frame (src/touch.rs):
+      // steer -1..1 from the pad, `hold` = keys held down by a finger, `taps` = one-shot key presses.
+      (() => {
+        const root = document.getElementById('touch');
+        const T = window.gtiTouch = { steer: 0, hold: new Set(), taps: [], setMode: (m) => { root.dataset.mode = m; } };
+        if (!document.documentElement.classList.contains('touch')) return;
+        // Every button: no scrolling, no focus change, no long-press menu or synthetic mouse events.
+        root.addEventListener('touchstart', (e) => { if (e.target !== root) e.preventDefault(); }, { passive: false });
+        root.addEventListener('contextmenu', (e) => e.preventDefault());
+        const fingers = new Map(); // pointerId -> button
+        const press = (el, id) => {
+          fingers.set(id, el); el.classList.add('on');
+          if (el.dataset.hold) T.hold.add(el.dataset.hold);
+          if (el.dataset.tap) T.taps.push(el.dataset.tap);
+          if (navigator.vibrate && el.dataset.tap) navigator.vibrate(8);
+        };
+        const release = (id) => {
+          const el = fingers.get(id); if (!el) return; fingers.delete(id);
+          if ([...fingers.values()].includes(el)) return;
+          el.classList.remove('on');
+          if (el.dataset.hold) T.hold.delete(el.dataset.hold);
+          if (el === pad) { T.steer = 0; knob.style.transform = ''; }
+        };
+        const pad = document.getElementById('t-steer'), knob = pad.querySelector('.knob');
+        const steerAt = (x) => {
+          const r = pad.getBoundingClientRect();
+          // Full lock a little before the pad's ends; a dead zone of 6% in the middle.
+          let v = (x - (r.left + r.width / 2)) / (r.width * 0.38);
+          v = Math.max(-1, Math.min(1, v));
+          T.steer = Math.abs(v) < 0.06 ? 0 : v;
+          knob.style.transform = `translateX(${(T.steer * r.width * 0.38).toFixed(1)}px)`;
+        };
+        root.querySelectorAll('.b').forEach((el) => {
+          el.addEventListener('pointerdown', (e) => {
+            e.preventDefault();
+            try { el.setPointerCapture(e.pointerId); } catch {}
+            press(el, e.pointerId);
+            if (el === pad) steerAt(e.clientX);
+          });
+          el.addEventListener('pointermove', (e) => { if (el === pad && fingers.get(e.pointerId) === pad) steerAt(e.clientX); });
+          for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(ev, (e) => release(e.pointerId));
+        });
+        // Let go of everything when the page is hidden (a call, the app switcher).
+        document.addEventListener('visibilitychange', () => { if (document.hidden) [...fingers.keys()].forEach(release); });
+        // Full screen (and landscape lock, where the browser allows it). iPhone Safari has neither.
+        const full = document.getElementById('t-full'), el = document.documentElement;
+        const req = el.requestFullscreen || el.webkitRequestFullscreen;
+        if (!req) full.remove();
+        else full.addEventListener('pointerup', () => {
+          if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+          else Promise.resolve(req.call(el)).then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {})).catch(() => {});
+        });
+      })();
+    </script>
     <div id="loading">
       <div class="stage"></div>
       <div class="shade"></div>
@@ -345,7 +482,9 @@
         }
         window.addEventListener('gti-ready', finish);
 
-        const tips = ['<b>W</b> starts the engine and drives, <b>Enter</b> stops it', '<b>K</b> opens the garage: paint, rims, body kit', '<b>C</b> changes the camera, <b>V</b> looks back',
+        const touchTips = ['<b>GAS</b> starts the engine and drives', '<b>CAR</b> opens the garage: paint, rims, body kit', '<b>CAM</b> changes the camera, drag the picture to look round',
+          '<b>MAP</b> shows the map: tap a road to go there', '<b>ROAD</b> puts you back on the road', '<b>DAY</b> switches day and night'];
+        const tips = document.documentElement.classList.contains('touch') ? touchTips : ['<b>W</b> starts the engine and drives, <b>Enter</b> stops it', '<b>K</b> opens the garage: paint, rims, body kit', '<b>C</b> changes the camera, <b>V</b> looks back',
           '<b>M</b> shows the map, <b>1–9</b> jump to places', '<b>B</b> starts a time trial', '<b>L</b> switches day and night, <b>J</b> brings rain',
           '<b>T</b> for manual, shift with <b>Q</b> / <b>E</b>', '<b>R</b> puts you back on the road'];
         const tip = root.querySelector('.tip'); let ti = Math.floor(Math.random() * tips.length);

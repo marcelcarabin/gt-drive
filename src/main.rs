@@ -16,6 +16,7 @@ mod props;
 mod shops;
 mod sound;
 mod settings;
+mod touch;
 mod traffic;
 mod world;
 
@@ -143,11 +144,12 @@ fn main() {
             ..default()
         }))
         // NPCs removed for now (user request 2026-12-02); traffic back on (2026-12-03).
-        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, traffic::plugin, daynight::plugin, garage::plugin, weather::plugin, settings::plugin))
+        .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, traffic::plugin, daynight::plugin, garage::plugin, weather::plugin, settings::plugin, touch::plugin))
         .add_systems(Startup, (load_map, (world::build, home::build, shops::build, setup, sound::setup, traffic::setup), (game::build, daynight::setup, garage::build)).chain())
         // Props are built a few frames later, once the world's meshes have gone to the GPU and
         // left the wasm heap: building both in one frame ran the browser out of memory.
         .add_systems(Update, props::build.run_if(third_frame))
+        .add_systems(Update, touch_mode)
         .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, info_button, mute_button, sound::update, shots, debug_car).chain());
     // Web: every mesh gets its own index buffer. By default Bevy packs all index data into shared
     // slabs, and ANGLE's Metal backend (Chrome on macOS) then keeps a converted copy of the slab
@@ -193,7 +195,11 @@ fn third_frame(mut n: Local<u32>) -> bool {
 }
 
 fn load_map(mut commands: Commands) {
-    commands.insert_resource(MapRes(Map::load(&map_bytes())));
+    let map = Map::load(&map_bytes());
+    // Phones: only Moșnița Veche and Moșnița Nouă. The whole 23 x 12 km map needs ~2.3 GB of wasm
+    // heap and 29M vertices on the GPU, more than a phone's browser tab is given.
+    let map = if touch::lite() { map.crop(map::in_lite_zone) } else { map };
+    commands.insert_resource(MapRes(map));
 }
 
 /// The fraction of the window resolution the 3D scene is rendered at. winit-web locks the
@@ -405,7 +411,7 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     car::spawn(&mut commands, &mut meshes, &mut mats, c);
 
     commands.spawn((
-        DirectionalLight { illuminance: SUN_LUX, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.90, 0.74), ..default() },
+        DirectionalLight { illuminance: SUN_LUX, shadow_maps_enabled: !touch::lite(), color: Color::srgb(1.0, 0.90, 0.74), ..default() },
         Transform::from_translation(SUN_DIR).looking_at(Vec3::ZERO, Vec3::Y),
         // The first cascade just covers the car and the road round it, so its shadow is crisp.
         // On the web one short cascade keeps the car and nearby road shadowed within WebGL2's
@@ -468,7 +474,7 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     let font = fonts.add(Font::from_bytes(include_bytes!("../assets/AlegreyaSans-Medium.ttf").to_vec()));
     let view = MapView::of(map.min, map.max);
     let map_image = images.add(map_picture(map, view));
-    commands.insert_resource(Ui { font: font.clone(), map_image: map_image.clone(), view, show_map: false, show_help: true, help_auto: true, camera: 0, spots: spots.clone(), frame: 0, mini_zoom: 1.0 });
+    commands.insert_resource(Ui { font: font.clone(), map_image: map_image.clone(), view, show_map: false, show_help: !touch::touch_ui(), help_auto: true, camera: 0, spots: spots.clone(), frame: 0, mini_zoom: 1.0 });
     let tf = |size: f32| TextFont { font: font.clone().into(), font_size: bevy::text::FontSize::Px(size), ..default() };
     let shadow = TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, 0.7) };
     dial(&mut commands, &tf, shadow);
@@ -894,7 +900,7 @@ fn mute_button(inter: Query<&Interaction, (Changed<Interaction>, With<MuteButton
     }
 }
 
-fn controls(keys: &ButtonInput<KeyCode>) -> Controls {
+fn controls(keys: &ButtonInput<KeyCode>, pad: &touch::TouchPad) -> Controls {
     let down = |k: &[KeyCode]| k.iter().any(|k| keys.pressed(*k));
     let mut c = Controls {
         throttle: if down(&[KeyCode::KeyW, KeyCode::ArrowUp]) { 1.0 } else { 0.0 },
@@ -912,6 +918,7 @@ fn controls(keys: &ButtonInput<KeyCode>) -> Controls {
     if down(&[KeyCode::KeyD, KeyCode::ArrowRight]) {
         c.steer += 1.0;
     }
+    c.steer = (c.steer + pad.steer).clamp(-1.0, 1.0);
     if std::env::var("GTI_CRUISE").is_ok() {
         c.throttle = 0.6;
     }
@@ -988,13 +995,13 @@ impl Scripted {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn drive(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, map: Res<MapRes>, ui: Res<Ui>, garage: Res<garage::Garage>, settings: Res<settings::Settings>, weather: Option<Res<weather::Weather>>, mut cars: Query<&mut Car>, mut scripted: Local<Scripted>) {
+fn drive(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, pad: Res<touch::TouchPad>, map: Res<MapRes>, ui: Res<Ui>, garage: Res<garage::Garage>, settings: Res<settings::Settings>, weather: Option<Res<weather::Weather>>, mut cars: Query<&mut Car>, mut scripted: Local<Scripted>) {
     let Ok(mut car) = cars.single_mut() else { return };
     car.wet = weather.map_or(0.0, |w| w.now);
     car.solid_trees = settings.solid_trees;
     car.real_brakes = settings.real_brakes;
     let dt = time.delta_secs().min(0.05);
-    let c = if ui.show_map || garage.open || settings.open { Controls::default() } else { scripted.controls(dt, &car).unwrap_or_else(|| controls(&keys)) };
+    let c = if ui.show_map || garage.open || settings.open { Controls::default() } else { scripted.controls(dt, &car).unwrap_or_else(|| controls(&keys, &pad)) };
     // The hardest knock of this frame, for the crash sound and the camera.
     car.impact = 0.0;
     // In the garage the car stands still on its spot in the room (it would coast out otherwise);
@@ -1161,6 +1168,8 @@ fn orbit_input(
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
+    touches: Res<Touches>,
+    ui_scale: Res<UiScale>,
     garage: Res<garage::Garage>,
     cars: Query<&Car>,
     windows: Query<&Window>,
@@ -1183,13 +1192,17 @@ fn orbit_input(
     }
     // A press on the garage panel is a button click, not a drag. The press frame's motion is
     // the pointer travelling to the button, so it never counts either.
+    let panel = garage::PANEL_WIDTH * ui_scale.0;
     if buttons.just_pressed(MouseButton::Left) {
-        let on_panel = garage.open && windows.single().ok().and_then(|w| w.cursor_position()).is_some_and(|c| c.x < garage::PANEL_WIDTH);
+        let on_panel = garage.open && windows.single().ok().and_then(|w| w.cursor_position()).is_some_and(|c| c.x < panel);
         *drag_ok = !on_panel;
     }
-    let dragging = buttons.pressed(MouseButton::Left) && *drag_ok && !buttons.just_pressed(MouseButton::Left);
+    // A finger on the picture (not on the on-screen buttons, which the page keeps) drags the view
+    // like the mouse. On the garage panel it scrolls through the options instead.
+    let finger = touches.iter().find(|t| !(garage.open && t.start_position().x < panel));
+    let dragging = (buttons.pressed(MouseButton::Left) && *drag_ok && !buttons.just_pressed(MouseButton::Left)) || finger.is_some();
     if dragging {
-        let d = motion.delta;
+        let d = finger.map_or(motion.delta, |t| t.delta() * 1.4);
         orbit.yaw -= d.x * 0.006;
         orbit.pitch = (orbit.pitch - d.y * 0.006).clamp(-0.25, 1.2);
         orbit.yaw = orbit.yaw.rem_euclid(std::f32::consts::TAU);
@@ -1214,6 +1227,7 @@ fn follow_camera(
     orbit: Res<Orbit>,
     garage: Res<garage::Garage>,
     windows: Query<&Window>,
+    ui_scale: Res<UiScale>,
     cars: Query<&Car>,
     mut cam: Query<(&mut Transform, &mut Projection), With<Camera3d>>,
     mut s: Local<ChaseCam>,
@@ -1223,7 +1237,7 @@ fn follow_camera(
     let ease = |rate: f32| 1.0 - (-rate * dt).exp();
     if garage.open {
         let aspect = windows.single().map(|w| w.width() / w.height().max(1.0)).unwrap_or(1.6);
-        let panel = windows.single().map(|w| garage::PANEL_WIDTH * 0.5 / (w.width() * 0.5).max(1.0)).unwrap_or(0.25);
+        let panel = windows.single().map(|w| garage::PANEL_WIDTH * ui_scale.0 * 0.5 / (w.width() * 0.5).max(1.0)).unwrap_or(0.25);
         showroom_camera(&mut s, &garage.shot, &orbit, car, dt, aspect, panel, &mut t, &mut proj);
         return;
     }
@@ -1441,6 +1455,8 @@ fn big_map(
     mut ui: ResMut<Ui>,
     windows: Query<&Window>,
     buttons: Res<ButtonInput<MouseButton>>,
+    touches: Res<Touches>,
+    ui_scale: Res<UiScale>,
     map: Res<MapRes>,
     mut cars: Query<&mut Car>,
     mut root: Query<&mut Visibility, With<BigMap>>,
@@ -1456,7 +1472,9 @@ fn big_map(
     }
     let Ok(win) = windows.single() else { return };
     let view = ui.view;
-    let room = Vec2::new(win.width() - BIG_SIDE - 30.0, win.height() - 60.0);
+    // In UI points: the window shrunk by the HUD scale (see touch::ui_scale).
+    let k = ui_scale.0.max(0.1);
+    let room = Vec2::new(win.width() / k - BIG_SIDE - 30.0, win.height() / k - 60.0);
     let picture = view.size.as_vec2();
     let scale = (room / picture).min_element();
     let shown = picture * scale;
@@ -1492,15 +1510,21 @@ fn big_map(
         n.top = Val::Px(cp.y - 15.0);
         t.rotation = Rot2::radians(car.heading + std::f32::consts::FRAC_PI_2);
     }
-    if buttons.just_pressed(MouseButton::Left) {
-        if let Some(cur) = win.cursor_position() {
-            let world = view.origin + (cur - at) / scale * view.scale;
-            if let Some((p, d, _)) = map.0.nearest_road(world, 300.0) {
-                car.place(p, d.y.atan2(d.x));
-                ui.show_map = false;
-            }
+    let tap = touches.iter_just_pressed().next().map(|t| t.position());
+    let click = if buttons.just_pressed(MouseButton::Left) { win.cursor_position() } else { tap };
+    if let Some(cur) = click.map(|c| c / k) {
+        let world = view.origin + (cur - at) / scale * view.scale;
+        if let Some((p, d, _)) = map.0.nearest_road(world, 300.0) {
+            car.place(p, d.y.atan2(d.x));
+            ui.show_map = false;
         }
     }
+}
+
+/// Tell the page which screen is up, so its touch buttons match (see touch.rs).
+fn touch_mode(ui: Res<Ui>, garage: Res<garage::Garage>, settings: Res<settings::Settings>, mut last: Local<String>) {
+    let mode = if garage.open { "garage" } else if settings.open { "settings" } else if ui.show_map { "map" } else { "drive" };
+    touch::report_mode(mode, &mut last);
 }
 
 #[allow(clippy::too_many_arguments)]
