@@ -1523,6 +1523,85 @@ fn rect_roof(tiles: &mut Tiles, frame: Frame, h: f32, s: &RoofStyle) -> RoofShap
     RoofShape { frame, a, b, eave: e, top, ridge }
 }
 
+/// An L-shaped outline as two rectangles: the bigger one and the wing. None unless the
+/// outline is six square corners round one notch, each part at least 2.5 m across. The wing
+/// reaches into the main part by half its width, so under one pitch its ridge runs into the
+/// main slope and the two roofs meet in valleys.
+fn l_parts(ring: &[Vec2]) -> Option<([Vec2; 4], [Vec2; 4])> {
+    // Drop doubled and in-line points.
+    let mut pts: Vec<Vec2> = Vec::new();
+    for &p in ring {
+        if pts.last().is_none_or(|q| q.distance(p) > 0.3) {
+            pts.push(p);
+        }
+    }
+    if pts.len() > 2 && pts[0].distance(pts[pts.len() - 1]) <= 0.3 {
+        pts.pop();
+    }
+    let mut changed = true;
+    while changed && pts.len() > 6 {
+        changed = false;
+        for i in 0..pts.len() {
+            let n = pts.len();
+            let (a, b, c) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+            if (b - a).normalize_or_zero().perp_dot((c - b).normalize_or_zero()).abs() < 0.2 {
+                pts.remove(i);
+                changed = true;
+                break;
+            }
+        }
+    }
+    if pts.len() != 6 {
+        return None;
+    }
+    let f = frame_of(&pts);
+    let (u, v) = (f.u, f.u.perp());
+    let local: Vec<Vec2> = pts.iter().map(|p| Vec2::new((*p - f.mid).dot(u), (*p - f.mid).dot(v))).collect();
+    // Square corners only.
+    for i in 0..6 {
+        let (a, b, c) = (local[(i + 5) % 6], local[i], local[(i + 1) % 6]);
+        if (b - a).normalize_or_zero().dot((c - b).normalize_or_zero()).abs() > 0.2 {
+            return None;
+        }
+    }
+    let (x0, x1) = (-f.half.x, f.half.x);
+    let (y0, y1) = (-f.half.y, f.half.y);
+    let edge = 0.4;
+    let r = *local.iter().find(|p| p.x > x0 + edge && p.x < x1 - edge && p.y > y0 + edge && p.y < y1 - edge)?;
+    let m = Vec2::new(if r.x - x0 < x1 - r.x { x0 } else { x1 }, if r.y - y0 < y1 - r.y { y0 } else { y1 });
+    let o = Vec2::new(x0 + x1 - m.x, y0 + y1 - m.y);
+    let span = |a: f32, b: f32| (a.min(b), a.max(b));
+    // Cut across y at the notch (a full-length main part) or across x (a full-width one).
+    let cut_y = ((x1 - x0) * (o.y - r.y).abs(), ([span(x0, x1), span(r.y, o.y)], [span(r.x, o.x), span(m.y, r.y)]));
+    let cut_x = ((y1 - y0) * (o.x - r.x).abs(), ([span(r.x, o.x), span(y0, y1)], [span(m.x, r.x), span(r.y, o.y)]));
+    let (main, mut wing, along_y) = if cut_y.0 >= cut_x.0 { (cut_y.1 .0, cut_y.1 .1, true) } else { (cut_x.1 .0, cut_x.1 .1, false) };
+    let size = |q: [(f32, f32); 2]| Vec2::new(q[0].1 - q[0].0, q[1].1 - q[1].0);
+    let (ms, ws) = (size(main), size(wing));
+    if ms.min_element() < 2.5 || ws.min_element() < 2.5 {
+        return None;
+    }
+    // Into the main part, by half the wing's width across the join.
+    if along_y {
+        let e = (ws.x / 2.0).min(ms.y / 2.0);
+        if o.y > r.y { wing[1].1 += e } else { wing[1].0 -= e }
+    } else {
+        let e = (ws.y / 2.0).min(ms.x / 2.0);
+        if o.x > r.x { wing[0].1 += e } else { wing[0].0 -= e }
+    }
+    let world = |q: [(f32, f32); 2]| [(q[0].0, q[1].0), (q[0].1, q[1].0), (q[0].1, q[1].1), (q[0].0, q[1].1)].map(|(x, y)| f.mid + u * x + v * y);
+    Some((world(main), world(wing)))
+}
+
+/// Hipped roofs on both parts of an L-shaped house (see `l_parts`). Returns the main roof.
+fn l_roof(tiles: &mut Tiles, ring: &[Vec2], h: f32, s: &RoofStyle) -> Option<RoofShape> {
+    let (main, wing) = l_parts(ring)?;
+    let s = RoofStyle { gable: false, ..*s };
+    let shape = rect_roof(tiles, frame_of(&main), h, &s);
+    // Never higher than the main roof, so the wing's ridge meets its slope.
+    rect_roof(tiles, frame_of(&wing), h, &RoofStyle { max_rise: (shape.top - h).max(0.5), ..s });
+    Some(shape)
+}
+
 /// For outlines that are not rectangles (L-shaped houses): slopes up from the eaves all round
 /// to a flat middle. False if the outline suits that badly.
 fn rim_roof(tiles: &mut Tiles, ring: &[Vec2], h: f32, s: &RoofStyle) -> bool {
@@ -1760,19 +1839,24 @@ fn balcony(tiles: &mut Tiles, c: Vec2, w: &Wall, t: (f32, f32), y: f32, solid: O
         w.slab(wall, (a, a + 0.1), (y, y + 0.85), (0.0, depth - 0.14), col);
         w.slab(wall, (b - 0.1, b), (y, y + 0.85), (0.0, depth - 0.14), col);
     }
-    let trim = tiles.at(c, Layer::Trim);
     let corners = [w.at(a, ya, 0.0), w.at(a, ya, depth - 0.07), w.at(b, ya, depth - 0.07), w.at(b, ya, 0.0)];
+    // Open balconies: glass panels in a top rail, or three rails between posts.
+    let glass = solid.is_none() && hf(hash((corners[1].x.to_bits() as u64) << 32 | corners[1].z.to_bits() as u64)) < 0.4;
     for s in corners.windows(2) {
-        beam(trim, s[0], s[1], 0.035, rail);
-        if solid.is_none() {
-            let n = (s[0].distance(s[1]) / 0.19).floor().max(1.0) as i32;
-            let half = (s[1] - s[0]).normalize_or_zero() * 0.018;
-            let facing = Vec3::new(w.out.x, 0.0, w.out.y);
-            for i in 0..=n {
-                let p = s[0].lerp(s[1], i as f32 / n as f32);
-                trim.quad(p - half - Vec3::Y, p + half - Vec3::Y, p + half, p - half, facing, rail, [[0.0; 2]; 4]);
+        beam(tiles.at(c, Layer::Trim), s[0], s[1], 0.035, rail);
+        if solid.is_some() {
+            continue;
+        }
+        let down = Vec3::Y * 0.9;
+        if glass {
+            let n = v3((Vec2::new(s[1].x - s[0].x, s[1].z - s[0].z)).perp().normalize_or(w.out), 0.0);
+            tiles.at(c, Layer::Glass).quad(s[0] - down, s[1] - down, s[1] - Vec3::Y * 0.04, s[0] - Vec3::Y * 0.04, n, srgb(120, 140, 150), [[0.0; 2]; 4]);
+        } else {
+            for k in [0.3, 0.6] {
+                beam(tiles.at(c, Layer::Trim), s[0] - Vec3::Y * k, s[1] - Vec3::Y * k, 0.02, rail);
             }
         }
+        beam(tiles.at(c, Layer::Trim), s[1] - down, s[1], 0.03, rail);
     }
 }
 
@@ -1971,6 +2055,27 @@ fn house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &m
         }
     }
 
+    // A garage door at the far end of a wide front, away from the house door.
+    let garage = match (front, door_t) {
+        (Some(i), Some(d)) if walls[i].len > 9.0 && hf(dice.seed ^ 0x6A6) < 0.35 => {
+            let len = walls[i].len;
+            let t = if d < len / 2.0 { len - 1.9 } else { 1.9 };
+            ((t - d).abs() > 3.4 && balcony_span.is_none_or(|(j, _)| j != i) && porch_span.is_none_or(|(j, sp)| j != i || t < sp.0 - 1.6 || t > sp.1 + 1.6)).then_some((i, t))
+        }
+        _ => None,
+    };
+    if let Some((i, t)) = garage {
+        let w = &walls[i];
+        let trim = tiles.at(c, Layer::Trim);
+        let paint = [srgb(214, 212, 206), srgb(84, 88, 94), srgb(140, 96, 60)][(dice.seed >> 33) as usize % 3];
+        w.panel(trim, (t - 1.35, t + 1.35), (0.0, 2.35), 0.03, shade(paint, 0.62));
+        w.panel(trim, (t - 1.25, t + 1.25), (0.02, 2.25), 0.045, paint);
+        let mut y = 0.5;
+        while y < 2.2 {
+            w.panel(trim, (t - 1.25, t + 1.25), (y, y + 0.025), 0.05, shade(paint, 0.75));
+            y += 0.45;
+        }
+    }
     let small = footprint_of(bl) < 110.0;
     for (i, w) in walls.iter().enumerate() {
         let mut bays = ((w.len - 0.7) / 3.0).floor().max(0.0) as i32;
@@ -1988,6 +2093,9 @@ fn house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &m
                 let mut size = Vec2::new(if w.len / bays as f32 > 3.4 && dice.chance(0.4) { 1.7 } else { 1.15 }, 1.35f32.min(storey - 1.45));
                 let mut sill = y;
                 if floor == 0 && Some(i) == front && door_t.is_some_and(|d| (d - t).abs() < size.x / 2.0 + 0.85) {
+                    continue;
+                }
+                if floor == 0 && garage.is_some_and(|(j, g)| j == i && (g - t).abs() < size.x / 2.0 + 1.5) {
                     continue;
                 }
                 // A French window onto the balcony.
@@ -2030,8 +2138,10 @@ fn house(tiles: &mut Tiles, map: &Map, bl: &Building, dice: &mut Dice, doors: &m
     }
 
     let f = frame_of(ring);
-    if f.fill > 0.82 && ring.len() <= 10 && f.half.x < 16.0 {
-        let shape = rect_roof(tiles, f, h, &roof);
+    let ell = if f.fill < 0.97 && f.half.x < 16.0 { l_roof(tiles, ring, h, &roof) } else { None };
+    let rect = ell.is_none() && f.fill > 0.82 && ring.len() <= 10 && f.half.x < 16.0;
+    if ell.is_some() || rect {
+        let shape = ell.unwrap_or_else(|| rect_roof(tiles, f, h, &roof));
         let n = if dice.chance(0.72) { 1 + dice.chance(0.3) as i32 } else { 0 };
         for k in 0..n {
             let along = shape.ridge.max(shape.a * 0.35) * 0.7;
@@ -2534,30 +2644,27 @@ fn paving_texture() -> Image {
     })
 }
 
-/// Plain render. Its corner texel is what doors and trims use.
-/// A city wall: render with one window per 3 m x 3 m repeat (frame, sill, dark glass with a
-/// lighter top), so blocks of flats read as storeys of windows without window geometry.
+/// A city wall: render with one window per 3 m x 3 m repeat (the window atlas's plain PVC
+/// window with its sill shadow), so blocks of flats read as storeys of windows without window
+/// geometry.
 fn facade_texture() -> Image {
-    tiled_texture(64, 64, |x, y| {
+    tiled_texture(256, 256, |x, y| {
         // Image rows run down; one repeat is one storey and one bay.
-        let (fx, fy) = (x as f32 / 64.0, 1.0 - y as f32 / 64.0);
-        let wall = grey(246.0 + grain(x, y, 67) * 10.0);
-        let (wx, wy) = ((0.28, 0.72), (0.33, 0.82));
-        let inside = fx > wx.0 && fx < wx.1 && fy > wy.0 && fy < wy.1;
-        let frame = fx > wx.0 - 0.03 && fx < wx.1 + 0.03 && fy > wy.0 - 0.03 && fy < wy.1 + 0.03;
-        let sill = fx > wx.0 - 0.05 && fx < wx.1 + 0.05 && fy > wy.0 - 0.07 && fy <= wy.0 - 0.03;
-        if inside {
-            // Glass: dark, a little brighter towards the top (sky reflection), a mullion.
-            let mull = (fx - 0.5).abs() < 0.012;
-            let v = if mull { 200.0 } else { 46.0 + (fy - wy.0) / (wy.1 - wy.0) * 30.0 };
-            [v * 0.92, v, v * 1.08]
-        } else if frame {
-            grey(232.0)
-        } else if sill {
-            grey(170.0)
-        } else {
-            wall
+        let (fx, fy) = (x as f32 / 256.0, y as f32 / 256.0);
+        let (wx, wy) = ((0.3, 0.7), (0.2, 0.66));
+        if fx > wx.0 && fx < wx.1 && fy > wy.0 && fy < wy.1 {
+            let (u, v) = ((fx - wx.0) / (wx.1 - wx.0), (fy - wy.0) / (wy.1 - wy.0));
+            return window_cell(WIN_PLAIN, if (x / 7 + y / 5) % 3 == 0 { 4 } else { 0 }, u, v, x, y);
         }
+        let sill = fx > wx.0 - 0.03 && fx < wx.1 + 0.03 && fy >= wy.1 && fy < wy.1 + 0.03;
+        let blotch = (noise(fx, fy, 2, 671) - 0.5) * 0.1 + grain(x, y, 672) * 0.05;
+        let mut v = 242.0 * (1.0 + blotch);
+        if sill {
+            v = 196.0;
+        } else if fx > wx.0 - 0.03 && fx < wx.1 + 0.03 && fy >= wy.1 + 0.03 && fy < wy.1 + 0.06 {
+            v *= 0.8;
+        }
+        grey(v)
     })
 }
 
