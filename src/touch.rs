@@ -36,11 +36,32 @@ fn frame_crumbs(mut n: Local<u32>, feed: Option<Res<crate::world::MeshFeed>>) {
     }
 }
 
-/// Phones get a smaller world (Moșnița Veche and Moșnița Nouă only) and no shadows, so the game
-/// fits a phone's memory and GPU. The page sets `lite: '1'` on touch devices; `?lite=1|0` overrides.
+/// Phones get a smaller world and no shadows, so the game fits a phone's memory and GPU. The
+/// page sets `lite: '1'` on touch devices; `?lite=1|0` overrides. Any phone tier (`?tier=0..2`)
+/// turns it on too.
 pub fn lite() -> bool {
-    static LITE: OnceLock<bool> = OnceLock::new();
-    *LITE.get_or_init(|| crate::car::url_param("lite") == "1")
+    tier() < FULL
+}
+
+/// The whole map: desktops (lite off).
+pub const FULL: u8 = 3;
+
+/// How much world a phone builds, from `?tier=`:
+/// - 0: the car, flat ground and the roads round Moșnița Veche: nothing else.
+/// - 1: Moșnița Veche only (houses, trees, fences, the home plot and shops), the phone default.
+/// - 2: Moșnița Veche and Moșnița Nouă, the first phone world (~9.4M vertices, ~550 MB heap:
+///   an iPhone's Safari killed the tab while the meshes went to the GPU).
+///
+/// `FULL` (3) without lite. A tier given in the URL turns lite on; lite alone means tier 1.
+pub fn tier() -> u8 {
+    static TIER: OnceLock<u8> = OnceLock::new();
+    *TIER.get_or_init(|| match crate::car::url_param("tier").as_str() {
+        "0" => 0,
+        "1" => 1,
+        "2" => 2,
+        _ if crate::car::url_param("lite") == "1" => 1,
+        _ => FULL,
+    })
 }
 
 /// The on-screen controls are up (a touch device, or `?touch=1`).
@@ -142,8 +163,8 @@ fn hud_layout(
         (Entity, &mut Node, Option<&crate::StreetPanel>, Option<&crate::Help>, Option<&crate::InfoButton>, Option<&crate::MuteButton>, Option<&crate::DialRoot>, Option<&crate::settings::SettingsButton>, Option<&Children>),
         Or<(With<crate::StreetPanel>, With<crate::Help>, With<crate::InfoButton>, With<crate::MuteButton>, With<crate::DialRoot>, With<crate::settings::SettingsButton>)>,
     >,
-    mut fonts: Query<(&mut TextFont, Option<&crate::Street>), Or<(With<crate::Street>, With<crate::Area>, With<crate::Help>)>>,
-    mut kids: Query<&mut TextFont, (Without<crate::Street>, Without<crate::Area>, Without<crate::Help>)>,
+    mut fonts: Query<(&mut TextFont, Option<&crate::Street>, Option<&AskedFont>), Or<(With<crate::Street>, With<crate::Area>, With<crate::Help>)>>,
+    mut kids: Query<(&mut TextFont, Option<&AskedFont>), (Without<crate::Street>, Without<crate::Area>, Without<crate::Help>)>,
     mut dial_tf: Query<&mut UiTransform, With<crate::DialRoot>>,
 ) {
     let Ok(win) = windows.single() else { return };
@@ -187,8 +208,8 @@ fn hud_layout(
             new.padding = UiRect::all(Val::Px(2.0));
             if let Some(ch) = children {
                 for c in ch.iter() {
-                    if let Ok(mut tf) = kids.get_mut(c) {
-                        tf.font_size = bevy::text::FontSize::Px(10.5 / s);
+                    if let Ok((mut tf, asked)) = kids.get_mut(c) {
+                        set_font(&mut tf, asked, bevy::text::FontSize::Px(10.5 / s));
                     }
                 }
             }
@@ -210,12 +231,62 @@ fn hud_layout(
             *n = new;
         }
     }
-    for (mut tf, street) in &mut fonts {
+    for (mut tf, street, asked) in &mut fonts {
         // Street name 16 css px, district and help 12: readable on a phone, small enough to leave the road clear.
-        let want = bevy::text::FontSize::Px(if street.is_some() { 16.0 } else { 12.0 } / s);
-        if tf.font_size != want {
-            tf.font_size = want;
+        set_font(&mut tf, asked, bevy::text::FontSize::Px(if street.is_some() { 16.0 } else { 12.0 } / s));
+    }
+}
+
+/// Phones: the font size a text asked for, and what `snap_fonts` made of it.
+#[derive(Component)]
+pub struct AskedFont {
+    asked: bevy::text::FontSize,
+    set: bevy::text::FontSize,
+}
+
+/// Phones: on-screen font sizes this far apart (10 %), each text to the nearest.
+const FONT_STEP: f32 = 1.1;
+
+/// Phones: font sizes rounded to a ladder of on-screen sizes. Bevy's text keeps a 512 x 512 glyph
+/// atlas for every size in use, 1 MiB held in the wasm heap and copied again for the GPU every
+/// time it gains a glyph; the phone HUD, garage and settings (sized by the UI scale and the screen
+/// height) used 34 sizes: ~34 MB of heap, and as much again while they first went to the GPU.
+fn snap_fonts(mut commands: Commands, mut texts: Query<(Entity, &mut TextFont, &bevy::ui::ComputedUiRenderTargetInfo, Option<&mut AskedFont>)>, rem: Res<bevy::text::RemSize>) {
+    for (e, mut tf, target, asked) in &mut texts {
+        let k = target.scale_factor();
+        if k <= 0.0 || target.physical_size() == UVec2::ZERO {
+            continue;
         }
+        // What the text wants: its own size, unless that is the one this system set.
+        let want = match &asked {
+            Some(a) if tf.font_size == a.set => a.asked,
+            _ => tf.font_size,
+        };
+        let px = want.eval(target.logical_size(), *rem) * k;
+        if !(px > 0.0) {
+            continue;
+        }
+        let set = bevy::text::FontSize::Px(16.0 * FONT_STEP.powf(((px / 16.0).ln() / FONT_STEP.ln()).round()) / k);
+        if tf.font_size != set {
+            tf.font_size = set;
+        }
+        match asked {
+            Some(mut a) => {
+                if a.asked != want || a.set != set {
+                    *a = AskedFont { asked: want, set };
+                }
+            }
+            None => {
+                commands.entity(e).insert(AskedFont { asked: want, set });
+            }
+        }
+    }
+}
+
+/// Sets a text's size unless it already asked for it (`snap_fonts` may have rounded it).
+fn set_font(tf: &mut Mut<TextFont>, asked: Option<&AskedFont>, want: bevy::text::FontSize) {
+    if asked.map_or(tf.font_size, |a| if tf.font_size == a.set { a.asked } else { tf.font_size }) != want {
+        tf.font_size = want;
     }
 }
 
@@ -225,5 +296,8 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (ui_scale, frame_crumbs));
     if touch_ui() {
         app.add_systems(Update, hud_layout.after(ui_scale));
+    }
+    if lite() {
+        app.add_systems(PostUpdate, snap_fonts.after(bevy::ui::UiSystems::Propagate).before(bevy::ui::UiSystems::Content));
     }
 }

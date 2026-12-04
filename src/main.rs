@@ -148,10 +148,11 @@ fn main() {
         }))
         // NPCs removed for now (user request 2026-12-02); traffic back on (2026-12-03).
         .add_plugins((car::plugin, sound::plugin, fx::plugin, game::plugin, traffic::plugin, daynight::plugin, garage::plugin, weather::plugin, settings::plugin, touch::plugin))
-        .add_systems(Startup, (load_map, (world::build, home::build, shops::build, setup, sound::setup, traffic::setup), (game::build, daynight::setup, garage::build)).chain())
+        .add_systems(Startup, (load_map, (world::build.run_if(|| !touch::lite()), home::build, shops::build, setup, sound::setup, traffic::setup), (game::build, daynight::setup, garage::build)).chain())
         // Props are built a few frames later, once the world's meshes have gone to the GPU and
-        // left the wasm heap: building both in one frame ran the browser out of memory.
-        .add_systems(Update, props::build.run_if(third_frame))
+        // left the wasm heap: building both in one frame ran the browser out of memory. Phones
+        // build the world itself late too (see `WORLD_FRAME`).
+        .add_systems(Update, (world::build.run_if(world_due), props::build.run_if(props_due)).chain())
         .add_systems(Update, touch_mode)
         .add_systems(Update, (drive, car::update_model, orbit_input, follow_camera, sky_follow, hud, minimap, big_map, keys, info_button, mute_button, sound::update, shots, debug_car).chain());
     // Web: every mesh gets its own index buffer. By default Bevy packs all index data into shared
@@ -166,6 +167,15 @@ fn main() {
             ..default()
         });
         app.add_systems(PostUpdate, widen_u16_indices.after(bevy::asset::AssetEventSystems));
+        app.add_systems(PostUpdate, world::report_load.after(bevy::asset::AssetEventSystems));
+        // Phones: meshes go to the GPU a few MB a frame (world::MeshFeed). Bevy's own limit
+        // (RenderAssetBytesPerFrame) is not used: it delays the meshes' render data but not
+        // their upload, and the world drew nothing.
+        if touch::lite() {
+            app.init_resource::<world::MeshFeed>()
+                .add_systems(Update, world::feed_meshes)
+                .add_systems(PostUpdate, world::hold_meshes.after(bevy::asset::AssetEventSystems).before(widen_u16_indices));
+        }
         perf::plugin(&mut app);
     }
     app.add_systems(Update, scale_scene_target);
@@ -192,16 +202,36 @@ fn widen_u16_indices(mut events: MessageReader<AssetEvent<Mesh>>, mut meshes: Re
     }
 }
 
-fn third_frame(mut n: Local<u32>) -> bool {
+/// Phones: the frame the world is built in (elsewhere it is built at startup). By then the
+/// pictures made at startup (~45 MB in tier 1: sky, map, textures) and the first frames' font
+/// atlases and render set-up have gone to the GPU and their heap copies are free for the world's
+/// meshes; built at startup, all of it was in the heap at once.
+const WORLD_FRAME: u32 = 16;
+
+fn world_due(mut n: Local<u32>) -> bool {
     *n += 1;
-    *n == 3
+    touch::lite() && *n == WORLD_FRAME
+}
+
+/// When props are built: the third frame, or on phones once the world is built and its meshes
+/// have gone to the GPU, so the world's vertex data is freed before the props' is made (one
+/// after the other, not both in the heap at once).
+fn props_due(mut n: Local<u32>, feed: Option<Res<world::MeshFeed>>, world: Option<Res<world::WorldInfo>>, built: Option<Res<props::PropsBuilt>>) -> bool {
+    *n += 1;
+    if !touch::lite() {
+        return *n == 3;
+    }
+    world.is_some() && built.is_none() && feed.is_none_or(|f| f.len() == 0)
 }
 
 fn load_map(mut commands: Commands) {
     let map = Map::load(&map_bytes());
-    // Phones: only Moșnița Veche and Moșnița Nouă. The whole 23 x 12 km map needs ~2.3 GB of wasm
-    // heap and 29M vertices on the GPU, more than a phone's browser tab is given.
+    // Phones: only Moșnița Veche (and Moșnița Nouă in tier 2, see touch::tier). The whole
+    // 23 x 12 km map needs ~2.3 GB of wasm heap and 29M vertices on the GPU, more than a phone's
+    // browser tab is given.
     let map = if touch::lite() { map.crop(map::in_lite_zone) } else { map };
+    // Phone tier 0: the roads alone.
+    let map = if touch::tier() == 0 { map.roads_only() } else { map };
     commands.insert_resource(MapRes(map));
 }
 
@@ -441,6 +471,12 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     scene_img.texture_descriptor.usage =
         TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
     scene_img.sampler = ImageSampler::linear();
+    // Phones: no pixels kept on the CPU. The 3D camera draws every pixel each frame, and with them
+    // the image (1984 x 1240 in the phone test) was ~10 MB of heap in each world, copied
+    // again on every resize.
+    if touch::lite() {
+        scene_img.data = None;
+    }
     let scene_target = images.add(scene_img);
     commands.insert_resource(SceneTarget(scene_target.clone()));
 
@@ -481,7 +517,14 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     // HUD.
     let font = fonts.add(Font::from_bytes(include_bytes!("../assets/AlegreyaSans-Medium.ttf").to_vec()));
     // Phones: the big map shows the phone world only (the cropped roads reach far past it).
-    let view = if touch::lite() { MapView::of(proj(45.760, 21.290) - 800.0, proj(45.700, 21.370) + 800.0) } else { MapView::of(map.min, map.max) };
+    let view = if touch::tier() == 2 {
+        MapView::of(proj(45.760, 21.290) - 800.0, proj(45.700, 21.370) + 800.0)
+    } else if touch::lite() {
+        let (a, b) = map::lite_bounds();
+        MapView::of(a, b)
+    } else {
+        MapView::of(map.min, map.max)
+    };
     let map_image = images.add(map_picture(map, view));
     commands.insert_resource(Ui { font: font.clone(), map_image: map_image.clone(), view, show_map: false, show_help: !touch::touch_ui(), help_auto: true, camera: 0, spots: spots.clone(), frame: 0, mini_zoom: 1.0 });
     let tf = |size: f32| TextFont { font: font.clone().into(), font_size: bevy::text::FontSize::Px(size), ..default() };

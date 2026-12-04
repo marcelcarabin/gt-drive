@@ -345,6 +345,14 @@ struct Tiles {
     map: HashMap<((i32, i32), Layer), Builder>,
     /// Phones: tile meshes finished early (see `flush`).
     done: Vec<(Layer, Mesh)>,
+    /// Phone tiers 0 and 1: what is drawn into a layer they leave out (`dropped`) lands here and
+    /// is thrown away.
+    sink: Builder,
+}
+
+/// Phone tiers 0 and 1 leave out grass tufts, reeds and flowers: ~0.2M vertices of small stuff.
+fn dropped(l: Layer) -> bool {
+    l == Layer::Tuft && crate::touch::tier() <= 1
 }
 
 /// Everything a house, hall or shed is drawn into.
@@ -356,6 +364,10 @@ fn tile_of(p: Vec2) -> (i32, i32) {
 
 impl Tiles {
     fn at(&mut self, p: Vec2, l: Layer) -> &mut Builder {
+        if dropped(l) {
+            self.sink = Builder::default();
+            return &mut self.sink;
+        }
         self.map.entry((tile_of(p), l)).or_insert_with(|| Builder { scale: l.scale(), ..default() })
     }
 
@@ -2990,7 +3002,10 @@ impl MeshFeed {
 }
 
 /// Upload at most this many bytes of mesh data a frame (one mesh always goes, however big).
-const FEED_BYTES: usize = 12 << 20;
+/// wgpu's WebGL staging copies of an upload are freed two or three frames later, so a frame's
+/// budget is in the heap about three times over: 12 MB a frame put ~60 MB more in the phone's
+/// heap than 4 MB does (~20 frames for the tier 1 world, a third of a second).
+pub const FEED_BYTES: usize = 4 << 20;
 
 impl MeshFeed {
     /// A handle for `mesh`: on phones the mesh arrives in a later frame, elsewhere now.
@@ -3003,28 +3018,80 @@ impl MeshFeed {
         h
     }
 
-    /// Hands the queued meshes to `feed_meshes`, which is added to Update once, when needed.
+    /// Hands the queued meshes to `feed_meshes` (phones only: main.rs adds it there).
     pub fn start(self, commands: &mut Commands) {
         if self.0.is_empty() {
             return;
         }
-        commands.queue(move |world: &mut World| {
-            let first = !world.contains_resource::<MeshFeed>();
-            world.get_resource_or_init::<MeshFeed>().0.extend(self.0);
-            if first {
-                // Registered here, not in main.rs, so it exists only on phones.
-                world.resource_mut::<Schedules>().add_systems(Update, feed_meshes);
-            }
-        });
+        commands.queue(move |world: &mut World| world.get_resource_or_init::<MeshFeed>().0.extend(self.0));
     }
 }
 
-fn feed_meshes(mut feed: ResMut<MeshFeed>, mut meshes: ResMut<Assets<Mesh>>) {
+fn mesh_bytes(mesh: &Mesh) -> usize {
+    mesh.get_vertex_buffer_size() + mesh.get_index_buffer_bytes().map_or(0, <[u8]>::len)
+}
+
+/// Phones: hands queued meshes to the assets, `FEED_BYTES` a frame.
+pub fn feed_meshes(mut feed: ResMut<MeshFeed>, mut meshes: ResMut<Assets<Mesh>>) {
     let mut bytes = 0;
     while bytes < FEED_BYTES {
         let Some((id, mesh)) = feed.0.pop() else { break };
-        bytes += mesh.get_vertex_buffer_size() + mesh.get_index_buffer_bytes().map_or(0, <[u8]>::len);
+        bytes += mesh_bytes(&mesh);
         let _ = meshes.insert(id, mesh);
+    }
+}
+
+/// Phones: meshes added anywhere else (the car, garage, sky, shops) keep to the same budget.
+/// Bevy's mesh allocator uploads every mesh extracted in a frame at once (its byte limit is
+/// only for other assets): in tier 1 the first frame sent ~23 MB of them, ~50 MB more heap
+/// with the copies. Past `FEED_BYTES` a new render-only mesh is taken back out of the assets
+/// (its handles wait, as for a fed mesh) and queued in the feed. Meshes the main world keeps
+/// using (any with `MAIN_WORLD`) are left alone. Runs before extraction, which skips meshes
+/// that are gone.
+pub fn hold_meshes(mut events: MessageReader<AssetEvent<Mesh>>, mut meshes: ResMut<Assets<Mesh>>, mut feed: ResMut<MeshFeed>) {
+    let mut bytes = 0;
+    let mut held = Vec::new();
+    for ev in events.read() {
+        let AssetEvent::Added { id } = *ev else { continue };
+        let Some(mesh) = meshes.get(id) else { continue };
+        if bytes < FEED_BYTES || mesh.asset_usage != RenderAssetUsages::RENDER_WORLD {
+            bytes += mesh_bytes(mesh);
+        } else {
+            held.push(id);
+        }
+    }
+    for id in held {
+        if let Some(mesh) = meshes.remove_untracked(id) {
+            feed.0.push((id, mesh));
+        }
+    }
+}
+
+/// Logs, once everything is built and handed to the GPU, how many vertices went up and how big
+/// the wasm heap got (it never shrinks, so this is the load's peak): the numbers the phone
+/// tiers are sized by. Counts every mesh added until then (world, props, home, shops, car).
+pub fn report_load(mut events: MessageReader<AssetEvent<Mesh>>, meshes: Res<Assets<Mesh>>, feed: Option<Res<MeshFeed>>, props: Option<Res<crate::props::PropsBuilt>>, mut seen: Local<(usize, usize, u32, bool)>) {
+    if seen.3 {
+        events.clear();
+        return;
+    }
+    for ev in events.read() {
+        if let AssetEvent::Added { id } = *ev {
+            if let Some(m) = meshes.get(id) {
+                seen.0 += m.count_vertices();
+                seen.1 += 1;
+            }
+        }
+    }
+    if props.is_none() || feed.is_some_and(|f| f.len() > 0) {
+        return;
+    }
+    // A few frames after the last upload, so wgpu's copies have been submitted.
+    seen.2 += 1;
+    if seen.2 == 5 {
+        seen.3 = true;
+        info!("world build done: tier {}, {:.2}M vertices in {} meshes on the GPU, heap {} MB", crate::touch::tier(), seen.0 as f64 / 1e6, seen.1, heap_mb());
+        crate::touch::crumb("world build done");
     }
 }
 
@@ -3051,7 +3118,9 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
     let pad = 2200.0;
     let base = base_ground(map.min - pad, map.max + pad);
     let taken = Taken::new(map);
-    let hedges = countryside(&mut tiles, map, &taken);
+    // Phone tier 0: flat ground and roads only.
+    let bare = crate::touch::tier() == 0;
+    let hedges = if bare { Vec::new() } else { countryside(&mut tiles, map, &taken) };
     lap("countryside", tiles.map.values().map(|b| b.pos.len()).sum::<usize>());
 
     for (i, l) in map.land.iter().enumerate() {
@@ -3103,6 +3172,9 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
             if piece.len() >= 2 {
                 street(&mut tiles, piece[piece.len() / 2], r, piece);
             }
+        }
+        if bare {
+            continue;
         }
         if let (Some(i0), Some(i1)) = (r.pts.iter().position(|p| in_village(*p)), r.pts.iter().rposition(|p| in_village(*p))) {
             // Verges, ditches and kerbs only along the stretch in the village.
@@ -3169,7 +3241,13 @@ pub fn build(mut commands: Commands, map: Res<crate::MapRes>, mut meshes: ResMut
     // Phones: every crown from the plain 12-point ball (the split one has 42).
     let balls = Balls { coarse: ball(false), fine: ball(!lite()) };
     lap("graves", tiles.map.values().map(|b| b.pos.len()).sum::<usize>());
-    let mut trees = planted_trees(map);
+    let mut trees = if bare { Vec::new() } else { planted_trees(map) };
+    // Phone tier 1: past the near zone (see map::in_detail_zone) every tree is one plain mass.
+    if crate::touch::tier() <= 1 {
+        for t in trees.iter_mut().filter(|t| !in_detail_zone(t.at)) {
+            t.kind = Plant::Far;
+        }
+    }
     info!("world build: {} planted trees, {} hedge plants", trees.len(), hedges.len());
     trees.extend(hedges);
     // Phones: tile by tile, as the houses.

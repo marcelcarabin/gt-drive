@@ -317,6 +317,13 @@ impl Map {
         map
     }
 
+    /// Phone tier 0: the roads (and their bumps) only, no buildings, water, land or trees.
+    pub fn roads_only(self) -> Map {
+        let mut map = Map::assemble(self.roads, Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), self.places);
+        map.bumps = self.bumps;
+        map
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn assemble(roads: Vec<Road>, buildings: Vec<Building>, water: Vec<Vec<Vec2>>, rivers: Vec<(f32, Vec<Vec2>)>, land: Vec<Land>, trees: Vec<Vec2>, signals: Vec<Vec2>, places: Vec<Place>) -> Map {
         let mut building_grid = Grid::default();
@@ -534,9 +541,20 @@ fn in_box(p: Vec2, zones: &[(f64, f64, f64, f64)], margin: f32) -> bool {
     })
 }
 
-/// Is `p` (map metres) where the world is built in full detail?
+/// Is `p` (map metres) where the world is built in full detail? Phone tiers 0 and 1 only near
+/// the start spot (`NEAR`); the rest of the village gets the city's plain roofed buildings and no
+/// yards or props.
 pub fn in_detail_zone(p: Vec2) -> bool {
-    in_box(p, &DETAIL_ZONES, 0.0)
+    in_box(p, &DETAIL_ZONES, 0.0) && (crate::touch::tier() >= 2 || p.distance(near_middle()) < NEAR)
+}
+
+/// Phone tiers 0 and 1: houses, yards and props are drawn in full this close to the start spot
+/// (the home plot by the Lidl), m.
+const NEAR: f32 = 800.0;
+
+fn near_middle() -> Vec2 {
+    static AT: std::sync::OnceLock<Vec2> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| crate::home::start().0)
 }
 
 /// The built-up parts of Moșnița Veche (with Tineret) and Moșnița Nouă (with Europa and Serena),
@@ -572,9 +590,31 @@ fn clip_road(r: &Road, keep: &impl Fn(Vec2) -> bool) -> Vec<Road> {
     out
 }
 
-/// The phone world (touch::lite): Moșnița Veche and Moșnița Nouă with 800 m of fields round them.
+/// The phone world's villages and the fields kept round them, by `touch::tier`: tier 2 has
+/// Moșnița Veche and Moșnița Nouă with 800 m of fields; tiers 0 and 1 Moșnița Veche alone with
+/// `LITE_MARGIN`.
+fn lite_zones() -> (&'static [(f64, f64, f64, f64)], f32) {
+    if crate::touch::tier() >= 2 { (&LITE, 800.0) } else { (&LITE[..1], LITE_MARGIN) }
+}
+
+/// Tiers 0 and 1: fields kept round Moșnița Veche, m. Past them the plain meadow and the fog.
+const LITE_MARGIN: f32 = 400.0;
+
+/// The phone world (touch::lite), see `lite_zones`.
 pub fn in_lite_zone(p: Vec2) -> bool {
-    in_box(p, &LITE, 800.0)
+    let (zones, margin) = lite_zones();
+    in_box(p, zones, margin)
+}
+
+/// The phone world's corners (north-west, south-east, map metres), for the big map.
+pub fn lite_bounds() -> (Vec2, Vec2) {
+    let (zones, margin) = lite_zones();
+    let (mut a, mut b) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+    for &(s, w, n, e) in zones {
+        a = a.min(crate::proj(n, w));
+        b = b.max(crate::proj(s, e));
+    }
+    (a - margin, b + margin)
 }
 
 /// Is `p` in one of the villages or the farmland round it?

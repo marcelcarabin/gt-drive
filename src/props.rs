@@ -2476,6 +2476,12 @@ pub struct PropsBuilt;
 
 pub fn build(mut commands: Commands, trunks: Option<Res<crate::world::TreeTrunks>>, map: ResMut<crate::MapRes>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     let started = bevy::platform::time::Instant::now();
+    // Phone tier 0: no props.
+    if crate::touch::tier() == 0 {
+        commands.insert_resource(ParkedCars(Vec::new()));
+        commands.insert_resource(PropsBuilt);
+        return;
+    }
     let mut map_res = map;
     // Props (poles, fences, yards, signs, parked cars) are for the villages only: the city and
     // the open country between would cost far more geometry and draws than the web can carry.

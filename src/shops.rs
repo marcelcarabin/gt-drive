@@ -465,6 +465,10 @@ fn tri_mesh(tris: &[[Vec3; 3]]) -> Mesh {
 // ---------------------------------------------------------------- build
 
 pub fn build(mut commands: Commands, mut map: ResMut<crate::MapRes>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+    // Phone tier 0: flat ground and roads only.
+    if crate::touch::tier() == 0 {
+        return;
+    }
     let base = crate::car::layer_road_top();
 
     let solid = |mats: &mut Assets<StandardMaterial>, r: u8, g: u8, b: u8, rough: f32| {
