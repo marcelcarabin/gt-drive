@@ -433,8 +433,9 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
     spots.insert(0, ("Acasă: Strada Mare".to_string(), p, d));
     spots.sort_by_key(|s| KEY_ORDER.iter().position(|k| s.0.starts_with(k)).unwrap_or(KEY_ORDER.len()));
     let start = std::env::var("GTI_AT").ok().and_then(|n| spots.iter().find(|s| s.0.to_lowercase().contains(&n.to_lowercase())).cloned()).unwrap_or_else(|| {
-        // Default start: the Lidl on Drumul Boilor (user, 2026-12-04); 0 still goes home.
-        spots.iter().find(|s| s.0.starts_with("Lidl")).or_else(|| spots.iter().find(|s| s.0.starts_with("Acasă"))).cloned().unwrap_or_else(|| spots[0].clone())
+        // Default start: home, the main street (user, 2026-12-05; it was the Lidl, which is still on
+        // key 1 and in the big map's list).
+        spots.iter().find(|s| s.0.starts_with("Acasă")).cloned().unwrap_or_else(|| spots[0].clone())
     });
     let heading = start.2.y.atan2(start.2.x);
     let mut c = Car::new(start.1, heading);

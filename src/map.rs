@@ -548,18 +548,13 @@ pub fn in_detail_zone(p: Vec2) -> bool {
     in_box(p, &DETAIL_ZONES, 0.0) && (crate::touch::tier() >= 2 || p.distance(near_middle()) < NEAR)
 }
 
-/// Phone tiers 0 and 1: houses, yards and props are drawn in full this close to the middle
-/// between the two start spots, m: the Lidl on Drumul Boilor (the default start) and the home
-/// plot (key 0), ~800 m apart, so each has 300 m or more of detail round it.
-const NEAR: f32 = 700.0;
+/// Phone tiers 0 and 1: houses, yards and props are drawn in full this close to the start spot
+/// (the home plot), m. The Lidl, ~800 m west, is past it.
+const NEAR: f32 = 600.0;
 
 fn near_middle() -> Vec2 {
     static AT: std::sync::OnceLock<Vec2> = std::sync::OnceLock::new();
-    *AT.get_or_init(|| {
-        let home = crate::home::start().0;
-        let lidl = crate::LANDMARKS.iter().find(|l| l.0.starts_with("Lidl")).map_or(home, |l| crate::proj(l.1, l.2));
-        (home + lidl) / 2.0
-    })
+    *AT.get_or_init(|| crate::home::start().0)
 }
 
 /// The built-up parts of Moșnița Veche (with Tineret) and Moșnița Nouă (with Europa and Serena),
