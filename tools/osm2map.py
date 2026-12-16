@@ -18,7 +18,7 @@ KX = math.cos(math.radians(LAT0)) * 111320.0
 KZ = 110540.0
 # South, west, north, east: Timisoara, Mosnita Veche and Mosnita Noua, Bucovat and Bazosu Nou.
 BBOX = (45.700, 21.140, 45.805, 21.440)
-HOME = (0.0, 0.0)  # the hand-built plot: kept clear of generated buildings
+HOME = (0.0, 0.0)  # the hand-built plot in map metres: kept clear of generated buildings
 
 
 def proj(lat, lon):
@@ -397,7 +397,7 @@ def fill_houses(roads, bl, open_land, settled):
     G = 40.0
     key = lambda x, z: (int(math.floor(x / G)), int(math.floor(z / G)))
     occ = {}
-    home = proj(*HOME)
+    home = HOME
     for _h, _k, ring in bl:
         cx = sum(p[0] for p in ring) / len(ring)
         cz = sum(p[1] for p in ring) / len(ring)
