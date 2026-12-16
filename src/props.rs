@@ -22,7 +22,7 @@ const TILE: f32 = 800.0;
 const PROUD: f32 = 0.02;
 /// Porches reach this far out from house walls, beyond the building outline.
 const PORCH: f32 = 2.0;
-/// The player's home pin (the main street) as (latitude, longitude).
+/// The hand-built plot's pin as (latitude, longitude).
 pub const HOME_PLOT_LATLON: (f64, f64) = (0.0, 0.0);
 /// The home plot is built by hand elsewhere: no prop reaches within this many metres of
 /// the pin. The one exception is the utility poles and lines along Strada Mare itself

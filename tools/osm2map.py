@@ -18,7 +18,7 @@ KX = math.cos(math.radians(LAT0)) * 111320.0
 KZ = 110540.0
 # South, west, north, east: Timisoara, Mosnita Veche and Mosnita Noua, Bucovat and Bazosu Nou.
 BBOX = (45.700, 21.140, 45.805, 21.440)
-HOME = (0.0, 0.0)  # kept clear of generated buildings
+HOME = (0.0, 0.0)  # the hand-built plot: kept clear of generated buildings
 
 
 def proj(lat, lon):

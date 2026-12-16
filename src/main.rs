@@ -383,10 +383,11 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
             Some((name.to_string(), p, d))
         })
         .collect();
-    // Home (0.0, 0.0): up the lane north of the
-    // main street. The car starts there facing Strada Mare; G saves a different spot.
+    // Home: the Lidl on Drumul Boilor, until G saves a different spot. Where the Lidl is
+    // off the map, home is the hand-built plot's lane.
     // A spot saved off this map (on a bigger one) is ignored.
-    let (p, d) = load_home().filter(|h| map.nearest_road(h.0, 500.0).is_some()).unwrap_or_else(home::start);
+    let lidl = spots.iter().find(|s| s.0.starts_with("Lidl")).map(|s| (s.1, s.2));
+    let (p, d) = load_home().filter(|h| map.nearest_road(h.0, 500.0).is_some()).or(lidl).unwrap_or_else(home::start);
     let mut spots = spots;
     // Jump to the church on the main road (Strada Bistrei) with its front on the car's right.
     if let Some(s) = spots.iter_mut().find(|s| s.0.starts_with("Biserica")) {
@@ -400,7 +401,7 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
         s.1 = a;
         s.2 = (b - a).normalize();
     }
-    spots.insert(0, ("Acasă: Strada Mare".to_string(), p, d));
+    spots.insert(0, ("Acasă".to_string(), p, d));
     spots.sort_by_key(|s| KEY_ORDER.iter().position(|k| s.0.starts_with(k)).unwrap_or(KEY_ORDER.len()));
     let start = std::env::var("GTI_AT").ok().and_then(|n| spots.iter().find(|s| s.0.to_lowercase().contains(&n.to_lowercase())).cloned()).unwrap_or_else(|| {
         // Default start: the Lidl on Drumul Boilor (user, 2026-12-04); 0 still goes home.
