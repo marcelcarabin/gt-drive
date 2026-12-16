@@ -587,7 +587,7 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
                 }
                 side.spawn((Text::new("M or Esc to close"), tf(18.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.65))));
                 side.spawn((Text::new("Map data © OpenStreetMap contributors"), tf(15.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.45))));
-                side.spawn((Text::new(CAR_CREDIT_LONG), tf(15.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.45))));
+                side.spawn((Text::new(car_credit()), tf(15.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.45))));
             });
         });
 }
@@ -608,6 +608,17 @@ const HELP: &str = "W or Enter starts the engine · Enter stops it · W/S gas, b
 /// CC BY 4.0 attribution for the car model (assets/local/golf.glb): title, author, source,
 /// licence and that it was changed (GTI conversion: bumper, badges, plates, left-hand drive).
 pub const CAR_CREDIT_LONG: &str = "Car: \"Volkswagen Golf R MK6\" by DR1KING100K\nsketchfab.com/3d-models/volkswagen-golf-r-mk6-463c9e0a7f1b49b3819c8dc454614345\nCC BY 4.0 (creativecommons.org/licenses/by/4.0), modified into a GTI";
+/// The car credit to show: none in a build published without the model (`model: 'none'`), where
+/// the code-built car is the only one.
+pub fn car_credit() -> String {
+    if car::url_param("model") == "none" { String::new() } else { CAR_CREDIT_LONG.to_string() }
+}
+/// The credits behind the CREDITS button: car model (when shipped), map data, font.
+pub fn credits() -> String {
+    let rest = "Map data © OpenStreetMap contributors (ODbL)\nFont: Alegreya Sans © The Alegreya Sans Project Authors (SIL OFL 1.1)";
+    let car = car_credit();
+    if car.is_empty() { rest.to_string() } else { format!("{car}\n\n{rest}") }
+}
 /// How long the help stays up at the start, seconds.
 const HELP_SECONDS: f32 = 8.0;
 

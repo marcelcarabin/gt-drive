@@ -200,7 +200,7 @@ fn build(mut commands: Commands, ui: Option<Res<Ui>>, mut done: Local<bool>) {
             });
             p.spawn((
                 CreditsText,
-                Text::new(format!("{}\n\nMap data © OpenStreetMap contributors (ODbL)", crate::CAR_CREDIT_LONG)),
+                Text::new(crate::credits()),
                 tf(14.0),
                 TextColor(Color::srgba(1.0, 1.0, 1.0, 0.85)),
                 Node { display: Display::None, flex_shrink: 0.0, ..default() },
