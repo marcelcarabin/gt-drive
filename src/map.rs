@@ -549,12 +549,15 @@ pub fn in_detail_zone(p: Vec2) -> bool {
 }
 
 /// Phone tiers 0 and 1: houses, yards and props are drawn in full this close to the start spot
-/// (the home plot), m. The Lidl, ~800 m west, is past it.
+/// (the Lidl, the default home), m.
 const NEAR: f32 = 600.0;
 
 fn near_middle() -> Vec2 {
     static AT: std::sync::OnceLock<Vec2> = std::sync::OnceLock::new();
-    *AT.get_or_init(|| crate::home::start().0)
+    *AT.get_or_init(|| {
+        let (_, lat, lon, _) = crate::LANDMARKS[0];
+        crate::proj(lat, lon)
+    })
 }
 
 /// The built-up parts of Moșnița Veche (with Tineret) and Moșnița Nouă (with Europa and Serena),
