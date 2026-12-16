@@ -22,8 +22,6 @@ const TILE: f32 = 800.0;
 const PROUD: f32 = 0.02;
 /// Porches reach this far out from house walls, beyond the building outline.
 const PORCH: f32 = 2.0;
-/// The player's home pin (the main street) as (latitude, longitude).
-pub const HOME_PLOT_LATLON: (f64, f64) = (0.0, 0.0);
 /// The home plot is built by hand elsewhere: no prop reaches within this many metres of
 /// the pin. The one exception is the utility poles and lines along Strada Mare itself
 /// (without their lamps or cables to houses).
@@ -2487,7 +2485,7 @@ pub fn build(mut commands: Commands, trunks: Option<Res<crate::world::TreeTrunks
     // the open country between would cost far more geometry and draws than the web can carry.
     let crop = map_res.0.crop(crate::map::in_detail_zone);
     let map = &crop;
-    let home = crate::proj(HOME_PLOT_LATLON.0, HOME_PLOT_LATLON.1);
+    let home = crate::home::PIN;
     info!("props build: start at {:.2?}", started.elapsed());
     let drives = house_drives(map);
     let mut paths = Capsules::default();
