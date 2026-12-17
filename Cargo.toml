@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "A browser driving game: cruise a black Golf 6 GT round Moșnița Veche, built with Bevy (WebGL2)"
 license = "MIT"
-repository = "https://github.com/marcelcarabin/gti-drive"
+repository = "https://github.com/marcelcarabin/gt-drive"
 
 [features]
 # Local-only hand-built plot (src/home.rs, not in the public repo).
