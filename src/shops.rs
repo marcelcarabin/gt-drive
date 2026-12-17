@@ -1,5 +1,5 @@
 //! Two real shops of Moșnița Veche, built as 3D buildings: the Lidl supermarket on Drumul
-//! Boilor and the little village grocery "LA MĂDĂU MIXT" beside Strada Mare.
+//! Boilor and the little village grocery "LA MĂDĂU MIXT" in the village.
 //!
 //! Each shop is laid out axis-aligned in its own local frame and then turned into place by a
 //! single rotated parent entity: local +X runs along the building's length, local +Z across

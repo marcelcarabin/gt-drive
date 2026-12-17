@@ -1,5 +1,14 @@
-import pw from '/Users/marcel/.nvm/versions/node/v22.23.2/lib/node_modules/playwright/index.js';
-const { chromium } = pw;
+import { execSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+// playwright from the project, else from the global npm root (PLAYWRIGHT_MODULE overrides both)
+const load = async () => {
+  if (process.env.PLAYWRIGHT_MODULE) return import(process.env.PLAYWRIGHT_MODULE);
+  try { return await import('playwright'); } catch {
+    return import(pathToFileURL(execSync('npm root -g').toString().trim() + '/playwright/index.js').href);
+  }
+};
+const pw = await load();
+const { chromium } = pw.default ?? pw;
 
 const url = 'http://localhost:8080/';
 const out = process.argv[2] || '/tmp/gti.png';

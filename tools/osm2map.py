@@ -18,7 +18,11 @@ KX = math.cos(math.radians(LAT0)) * 111320.0
 KZ = 110540.0
 # South, west, north, east: Timisoara, Mosnita Veche and Mosnita Noua, Bucovat and Bazosu Nou.
 BBOX = (45.700, 21.140, 45.805, 21.440)
-HOME = (0.0, 0.0)  # the hand-built plot in map metres: kept clear of generated buildings
+try:
+    # Optional, untracked: a hand-built plot (map metres) to keep clear of generated buildings.
+    from home_local import HOME
+except ImportError:
+    HOME = None
 
 
 def proj(lat, lon):
@@ -456,12 +460,12 @@ def fill_houses(roads, bl, open_land, settled):
 
     def add(cx, cz, ux, uz, w, d, h, kind, gap):
         """A w (along the street) by d rectangle, if it keeps clear of buildings, roads,
-        open land and the home pin."""
+        open land and the optional local pin."""
         rad = math.hypot(w, d) / 2
         # Circles around the rectangles would keep neighbours too far apart: shrink a little.
         if near_building(cx, cz, rad * 0.8 + gap) or near_road(cx, cz, min(w, d) / 2 + 2.2):
             return False
-        if not inside((cx, cz)) or math.hypot(cx - home[0], cz - home[1]) < 13.0 + rad:
+        if not inside((cx, cz)) or home and math.hypot(cx - home[0], cz - home[1]) < 13.0 + rad:
             return False
         if within((cx, cz), fields):
             return False

@@ -7,7 +7,26 @@ mod fx;
 mod game;
 mod garage;
 mod weather;
+#[cfg(feature = "home")]
 mod home;
+/// Without the local-only plot (feature "home") nothing is reserved or hand-built; the pin is
+/// the village grocery, so the bus stops that follow it still land on a public spot.
+#[cfg(not(feature = "home"))]
+mod home {
+    use bevy::math::Vec2;
+
+    pub const PIN: Vec2 = Vec2::new(4376.4, 1611.8);
+
+    pub fn in_home_zone(_p: Vec2) -> bool {
+        false
+    }
+
+    pub fn demolished(_c: Vec2) -> bool {
+        false
+    }
+
+    pub fn build() {}
+}
 mod map;
 mod npc;
 #[cfg(target_arch = "wasm32")]
@@ -384,10 +403,12 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
         })
         .collect();
     // Home: the Lidl on Drumul Boilor, until G saves a different spot. Where the Lidl is
-    // off the map, home is the hand-built plot's lane.
+    // off the map, home is the local plot's lane (feature "home"), else there is no home spot.
     // A spot saved off this map (on a bigger one) is ignored.
     let lidl = spots.iter().find(|s| s.0.starts_with("Lidl")).map(|s| (s.1, s.2));
-    let (p, d) = load_home().filter(|h| map.nearest_road(h.0, 500.0).is_some()).or(lidl).unwrap_or_else(home::start);
+    let home_spot = load_home().filter(|h| map.nearest_road(h.0, 500.0).is_some()).or(lidl);
+    #[cfg(feature = "home")]
+    let home_spot = home_spot.or_else(|| Some(home::start()));
     let mut spots = spots;
     // Jump to the church on the main road (Strada Bistrei) with its front on the car's right.
     if let Some(s) = spots.iter_mut().find(|s| s.0.starts_with("Biserica")) {
@@ -401,7 +422,9 @@ fn setup(mut commands: Commands, map: Res<MapRes>, mut meshes: ResMut<Assets<Mes
         s.1 = a;
         s.2 = (b - a).normalize();
     }
-    spots.insert(0, ("Acasă".to_string(), p, d));
+    if let Some((p, d)) = home_spot {
+        spots.insert(0, ("Acasă".to_string(), p, d));
+    }
     spots.sort_by_key(|s| KEY_ORDER.iter().position(|k| s.0.starts_with(k)).unwrap_or(KEY_ORDER.len()));
     let start = std::env::var("GTI_AT").ok().and_then(|n| spots.iter().find(|s| s.0.to_lowercase().contains(&n.to_lowercase())).cloned()).unwrap_or_else(|| {
         // Default start: the Lidl on Drumul Boilor (user, 2026-12-04); 0 still goes home.
@@ -1605,6 +1628,8 @@ fn keys(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, ma
         if let Some(s) = ui.spots.get_mut(0).filter(|s| s.0.starts_with("Acasă")) {
             s.1 = car.pos;
             s.2 = d;
+        } else {
+            ui.spots.insert(0, ("Acasă".to_string(), car.pos, d));
         }
     }
     if keys.just_pressed(KeyCode::Digit0) {

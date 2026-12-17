@@ -807,7 +807,7 @@ fn utility_poles(site: &mut Site, tiles: &mut Tiles) -> (usize, usize, Vec<Vec2>
         // Beside a ditch the poles stand between the shoulder and the near bank.
         let off = c.width / 2.0 + if ditched(c.kind, &c.name) { 1.45 } else { 2.2 };
         let mut last: Option<(Vec2, Vec2)> = None;
-        // Only the main street's own line may pass through the home plot.
+        // Only the main street's own line may pass through the reserved plot.
         let main_line = c.name == "Strada Mare";
         let mut s = 6.0 + 8.0 * hf(seed_at(c.pts[0], 1));
         let mut n = 0;
@@ -2154,7 +2154,7 @@ fn stop_sign(m: &mut Mb, p: Vec2, going: Vec2) {
     Face { c: f.c, out: -out }.rect(m, 0.0, 0.0, 0.33, 0.33, 0.2, srgb(130, 132, 134));
 }
 
-/// Bus stops on Strada Mare: two near the pin, one each way, and one in the middle of the
+/// Bus stops on the main street: two near the pin, one each way, and one in the middle of the
 /// village. Each has paving across the ditch from the road.
 fn bus_stops(site: &mut Site, tiles: &mut Tiles) -> usize {
     let map = site.map;

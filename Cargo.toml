@@ -2,6 +2,13 @@
 name = "gti-drive"
 version = "0.1.0"
 edition = "2024"
+description = "A browser driving game: cruise a black Golf 6 GTI round Moșnița Veche, built with Bevy (WebGL2)"
+license = "MIT"
+repository = "https://github.com/marcelcarabin/gti-drive"
+
+[features]
+# Local-only hand-built plot (src/home.rs, not in the public repo).
+home = []
 
 [dependencies]
 # webgl2: without it the wasm build compiles the storage-buffer render path and the pbr pipeline

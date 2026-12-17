@@ -283,8 +283,7 @@ impl Map {
         let mut buildings = buildings;
         buildings.retain(|b| {
             let c = (b.min + b.max) * 0.5;
-            // Demolished: the single-storey bungalow across the back garden.
-            if c.distance(Vec2::new(0.0, 0.0)) < 3.0 {
+            if crate::home::demolished(c) {
                 return false;
             }
             !CLEAR_ZONES.iter().any(|&(lo, hi)| c.cmpge(lo).all() && c.cmple(hi).all())
