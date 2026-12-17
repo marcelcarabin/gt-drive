@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Draws the GTI Drive app icon and writes assets/icon.icns.
+"""Draws the GT Drive app icon and writes assets/icon.icns.
 
-A black Golf GTI head-on, red stripes across the grille, against dusk in Mosnita Veche:
+A black Golf GT head-on, red stripes across the grille, against dusk in Mosnita Veche:
 houses with tiled roofs, utility poles and the church spire. Plain Python (no Pillow); the macOS tools sips and
 iconutil make the .icns. Run from anywhere: python3 tools/make_icon.py [preview.png]
 """

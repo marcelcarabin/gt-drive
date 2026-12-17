@@ -372,7 +372,7 @@ impl Voice {
         };
 
         // No road, wind or tyre noise (user, 2026-12-04: "keep just the sweet sound of a tuned
-        // GTI"): their filtered white noise was the "ssh shsh" hiss under the engine.
+        // GT"): their filtered white noise was the "ssh shsh" hiss under the engine.
 
         // ---- starter motor: a dry electric whir while cranking.
         self.starter = (self.starter + 58.0 / RATE as f32).fract();

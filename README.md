@@ -1,6 +1,6 @@
-# GTI Drive
+# GT Drive
 
-A browser driving game written in Rust with the Bevy engine. You cruise a black Golf 6 GTI (a code-built 3D model) around Moșnița Veche, a village near Timișoara, Romania, on a map generated from OpenStreetMap data. It runs as WebAssembly on WebGL2, on desktop and on phones and tablets.
+A browser driving game written in Rust with the Bevy engine. You cruise a black Golf 6 GT (a code-built 3D model) around Moșnița Veche, a village near Timișoara, Romania, on a map generated from OpenStreetMap data. It runs as WebAssembly on WebGL2, on desktop and on phones and tablets.
 
 ## Features
 
@@ -78,7 +78,7 @@ python3 tools/osm2map.py
 
 - `python3 tools/pack_itch.py <dist-dir>` prepares a Trunk build for itch.io: removes `assets/local` and splash renders and sets the page to use the code-built car.
 - `tools/pack_artifact.py` packs a build as an artifact.
-- `build.sh` is a leftover native macOS bundle script (`cargo build --release`, installs `~/Applications/GTI Drive.app`); the project targets the web.
+- `build.sh` is a leftover native macOS bundle script (`cargo build --release`, installs `~/Applications/GT Drive.app`); the project targets the web.
 
 ## Project layout
 

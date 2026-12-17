@@ -2,7 +2,7 @@
 name = "gti-drive"
 version = "0.1.0"
 edition = "2024"
-description = "A browser driving game: cruise a black Golf 6 GTI round Moșnița Veche, built with Bevy (WebGL2)"
+description = "A browser driving game: cruise a black Golf 6 GT round Moșnița Veche, built with Bevy (WebGL2)"
 license = "MIT"
 repository = "https://github.com/marcelcarabin/gti-drive"
 
@@ -76,7 +76,7 @@ codegen-units = 16
 lto = false
 strip = false
 
-# cpal 0.17.3 with a deeper WebAudio queue (vendor/cpal/src/host/webaudio/mod.rs, "GTI Drive
+# cpal 0.17.3 with a deeper WebAudio queue (vendor/cpal/src/host/webaudio/mod.rs, "GT Drive
 # patch"): the stock two-buffer queue underruns on any slow frame and the engine sound crackles.
 [patch.crates-io]
 cpal = { path = "vendor/cpal" }

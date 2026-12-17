@@ -1,4 +1,4 @@
-//! GTI Drive: cruise a black Golf 6 GTI round Moșnița Veche.
+//! GT Drive: cruise a black Golf 6 GT round Moșnița Veche.
 //! Map data © OpenStreetMap contributors (ODbL).
 
 mod car;
@@ -155,7 +155,7 @@ fn main() {
         // No .meta files: on the web a missing one comes back as the page's HTML and fails the load.
         .add_plugins(DefaultPlugins.set(AssetPlugin { meta_check: bevy::asset::AssetMetaCheck::Never, ..default() }).set(WindowPlugin {
             primary_window: Some(Window {
-                title: "GTI Drive — Moșnița Veche".into(),
+                title: "GT Drive — Moșnița Veche".into(),
                 resolution: WindowResolution::new(1600, 1000),
                 // Browser: let the canvas track the page (body is 100vw x 100vh) so the game
                 // fills the window instead of sitting at a fixed 1600x1000 box.
@@ -351,7 +351,7 @@ fn on_street(map: &Map, pin: Vec2, name: &str) -> Option<(Vec2, Vec2)> {
 #[cfg(not(target_arch = "wasm32"))]
 fn home_path() -> std::path::PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    std::path::Path::new(&home).join("Library/Application Support/GTI Drive/home.txt")
+    std::path::Path::new(&home).join("Library/Application Support/GT Drive/home.txt")
 }
 
 /// The saved start: "x z dx dz" in map metres.
@@ -630,8 +630,8 @@ const BIG_SIDE: f32 = 360.0;
 const TOUCH_HELP: &str = "GAS starts the engine and drives · BRAKE stops, then reverses · slide the pad to steer · H/BRAKE for drifts\nCAM changes the camera, drag the picture to look round · BACK looks behind · MAP shows places, tap one to go\nROAD puts the car back on the road · CAR opens the garage · DAY changes the light · i hides this help";
 const HELP: &str = "W or Enter starts the engine · Enter stops it · W/S gas, brake · A/D steer · Space handbrake\ndrag mouse to look · C camera · V look back · M map · [ ] minimap zoom · 1-9 places · 0 home · G set home\nT manual (Q/E shift) · R back on road · B time trial · K garage · L day/night · J rain · N mute · F full screen · O settings · H help";
 /// CC BY 4.0 attribution for the car model (assets/local/golf.glb): title, author, source,
-/// licence and that it was changed (GTI conversion: bumper, badges, plates, left-hand drive).
-pub const CAR_CREDIT_LONG: &str = "Car: \"Volkswagen Golf R MK6\" by DR1KING100K\nsketchfab.com/3d-models/volkswagen-golf-r-mk6-463c9e0a7f1b49b3819c8dc454614345\nCC BY 4.0 (creativecommons.org/licenses/by/4.0), modified into a GTI";
+/// licence and that it was changed (GT conversion: bumper, badges, plates, left-hand drive).
+pub const CAR_CREDIT_LONG: &str = "Car: \"Volkswagen Golf R MK6\" by DR1KING100K\nsketchfab.com/3d-models/volkswagen-golf-r-mk6-463c9e0a7f1b49b3819c8dc454614345\nCC BY 4.0 (creativecommons.org/licenses/by/4.0), modified into a GT";
 /// The car credit to show: none in a build published without the model (`model: 'none'`), where
 /// the code-built car is the only one.
 pub fn car_credit() -> String {

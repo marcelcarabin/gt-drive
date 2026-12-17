@@ -1,4 +1,4 @@
-//! The car: a black five-door Golf 6 GTI. Driving model (front-wheel drive, 2.0 turbo,
+//! The car: a black five-door Golf 6 GT. Driving model (front-wheel drive, 2.0 turbo,
 //! six-speed) and the 3D model built from code.
 
 use crate::map::*;
@@ -13,7 +13,7 @@ const CG_FRONT: f32 = 1.02;
 const CG_REAR: f32 = 1.56;
 const G: f32 = 9.81;
 /// Most the brakes can decelerate the car, in g, on full grip: 100-0 km/h in about 27 m
-/// (30% stronger than a stock Mk6 GTI's ~35 m).
+/// (30% stronger than a stock Mk6 GT's ~35 m).
 const BRAKE_G: f32 = 1.45;
 /// Tall fifth and sixth so the tuned engine runs on to 300 km/h.
 pub const RATIOS: [f32; 6] = [3.357, 2.087, 1.469, 1.098, 0.82, 0.677];
@@ -594,7 +594,7 @@ mod tests {
             t += DT;
         }
         println!("0-100 km/h: {t:.2} s in gear {}", car.gear);
-        // About twice as quick as a stock GTI's ~6.6 s (tuned, then +20% acceleration twice).
+        // About twice as quick as a stock GT's ~6.6 s (tuned, then +20% acceleration twice).
         assert!((2.9..=3.4).contains(&t), "0-100 took {t:.2} s");
     }
 

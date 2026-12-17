@@ -12,7 +12,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 const AXLE_F: f32 = 1.02;
 const AXLE_R: f32 = -1.56;
 const TRACK: f32 = 0.77;
-// The tips of the GTI pipes on the shown model (assets/local tools/gti.py: from x -2.13, 0.14 m
+// The tips of the GT pipes on the shown model (assets/local tools/gti.py: from x -2.13, 0.14 m
 // long, centre 0.245 m up). The flames start here and burn backwards out of the pipe, not inside it.
 const EXHAUST_X: f32 = -2.27;
 const EXHAUST_Y: f32 = 0.245;

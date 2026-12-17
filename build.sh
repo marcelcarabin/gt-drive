@@ -1,14 +1,14 @@
 #!/bin/sh
-# Builds GTI Drive and installs it as ~/Applications/GTI Drive.app
+# Builds GT Drive and installs it as ~/Applications/GT Drive.app
 set -e
 cd "$(dirname "$0")"
 [ -f assets/map.bin ] || python3 tools/osm2map.py
 [ -f assets/icon.icns ] || python3 tools/make_icon.py
 cargo build --release
-APP="$HOME/Applications/GTI Drive.app"
+APP="$HOME/Applications/GT Drive.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/gti-drive "$APP/Contents/MacOS/GTI Drive"
+cp target/release/gti-drive "$APP/Contents/MacOS/GT Drive"
 cp assets/map.bin "$APP/Contents/Resources/map.bin"
 cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
 cp assets/OFL.txt "$APP/Contents/Resources/Fonts-OFL.txt"
@@ -18,10 +18,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>GTI Drive</string>
-    <key>CFBundleDisplayName</key><string>GTI Drive</string>
+    <key>CFBundleName</key><string>GT Drive</string>
+    <key>CFBundleDisplayName</key><string>GT Drive</string>
     <key>CFBundleIdentifier</key><string>com.marcel.gti-drive</string>
-    <key>CFBundleExecutable</key><string>GTI Drive</string>
+    <key>CFBundleExecutable</key><string>GT Drive</string>
     <key>CFBundleIconFile</key><string>icon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>

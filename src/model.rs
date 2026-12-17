@@ -1,4 +1,4 @@
-//! The car's 3D model, built from code: a black five-door Golf 6 GTI, plus the sky reflections
+//! The car's 3D model, built from code: a black five-door Golf 6 GT, plus the sky reflections
 //! its paint needs. The body is one smooth shell; openings (arches, windows, lamps, grilles) are
 //! cut out of it, so every edge follows the bodywork. Fine lines are projected onto the shell.
 //! Car frame: +x forward, +y up, +z right, origin on the road under the centre of gravity.
@@ -53,7 +53,7 @@ const RIM: f32 = 1.15;
 const MODEL_RIM_SCALE: f32 = 0.92;
 const MODEL_RIM_Z: f32 = 0.0;
 /// Exhaust tips across the car: one round tip at each end of the diffuser, as on the
-/// user's car (and every standard Mk6 GTI).
+/// user's car (and every standard Mk6 GT).
 const EXHAUSTS: [f32; 2] = [-0.56, 0.56];
 const SHADOW: Handle<Image> = uuid_handle!("0f3a8f5e-6d1c-4b0e-8a6e-52c7c1a9be02");
 const HONEYCOMB: Handle<Image> = uuid_handle!("6b1d5a52-2f0e-4a49-9a3e-7c50a4f3d601");
@@ -1107,7 +1107,7 @@ fn build_design(n: usize, between: &[(f32, f32)], slot: Option<(&[(f32, f32)], f
 }
 
 /// The alloys offered in the garage, as (face, pocket) surfaces. 0 stands in for the model's own
-/// wheel on the code-built car (the Detroit again); 1 Detroit, the Mk6 GTI's 18" two-tone five
+/// wheel on the code-built car (the Detroit again); 1 Detroit, the Mk6 GT's 18" two-tone five
 /// split-spoke (machined face, black pockets), as on the user's car; 2 Denver, the 17" five
 /// twin-spoke; 3 a plain ten-spoke.
 fn alloy_designs() -> Vec<(Surf, Surf)> {
